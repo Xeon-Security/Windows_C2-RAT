@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"log"
 	"unsafe"
 
 	"rhkwp/protocol"
@@ -18,30 +19,46 @@ const (
 	keKeyUp    = 0x0002
 )
 
-// INPUT 구조체 레이아웃(amd64): type u16 + pad u16 + union(28B+)
+// INPUT (amd64): type u32 @0, pad @4, union @8; sizeof(INPUT) = 40
 type inputU struct {
-	Ty, Pad uint16
-	U       [48]byte
+	Ty  uint32
+	Pad uint32
+	U   [32]byte
 }
 
-func send(i *inputU) { sendInput.Call(1, uintptr(unsafe.Pointer(i)), 0) }
+func send(i *inputU) {
+	r, _, _ := sendInput.Call(1, uintptr(unsafe.Pointer(i)), 40) // cInputs, pInputs, cbSize
+	if r != 1 {
+		log.Printf("SendInput: %d", r)
+	}
+}
 
-func mouse(dx, dy int32, flags, data uint32) {
-	var u [48]byte
+// MOUSEINPUT (amd64): dx@0 dy@4 mouseData@8 dwFlags@12 time@16 pad extra@24
+func mouseUnion(dx, dy int32, data, flags uint32) [32]byte {
+	var u [32]byte
 	binary.LittleEndian.PutUint32(u[0:], uint32(dx))
 	binary.LittleEndian.PutUint32(u[4:], uint32(dy))
-	binary.LittleEndian.PutUint32(u[8:], flags)
-	binary.LittleEndian.PutUint32(u[12:], data)
-	send(&inputU{Ty: 0, U: u}) // INPUT_MOUSE
+	binary.LittleEndian.PutUint32(u[8:], data)
+	binary.LittleEndian.PutUint32(u[12:], flags)
+	return u
 }
 
-func key(vk uint16, up bool) {
-	var u [48]byte
+// KEYBDINPUT (amd64): vk@0 scan@2 flags@4 time@8 extra@16
+func keyUnion(vk uint16, up bool) [32]byte {
+	var u [32]byte
 	binary.LittleEndian.PutUint16(u[0:], vk)
 	if up {
 		binary.LittleEndian.PutUint32(u[4:], keKeyUp)
 	}
-	send(&inputU{Ty: 1, U: u}) // INPUT_KEYBOARD
+	return u
+}
+
+func mouse(dx, dy int32, flags, data uint32) {
+	send(&inputU{Ty: 0, U: mouseUnion(dx, dy, data, flags)}) // INPUT_MOUSE
+}
+
+func key(vk uint16, up bool) {
+	send(&inputU{Ty: 1, U: keyUnion(vk, up)}) // INPUT_KEYBOARD
 }
 
 func handleInput(m *protocol.Msg) {
