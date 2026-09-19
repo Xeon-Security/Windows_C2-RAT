@@ -2,10 +2,6 @@ package main
 
 import "rhkwp/protocol"
 
-func hostname() string { return "stub" }
-
-func cmdSysinfo(args map[string]any) (bool, any)  { return true, nil }
-func cmdProcs(args map[string]any) (bool, any)    { return true, nil }
 func cmdWall(args map[string]any) (bool, any)     { return true, nil }
 func cmdHost(args map[string]any) (bool, any)     { return true, nil }
 func cmdRegRead(args map[string]any) (bool, any)  { return true, nil }
