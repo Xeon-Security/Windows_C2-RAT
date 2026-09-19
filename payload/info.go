@@ -48,7 +48,7 @@ func osver() string {
 	return fmt.Sprintf("Windows %d.%d.%d", v.Major, v.Minor, v.Build)
 }
 
-var ipRE = regexp.MustCompile(`(?:192\.168|10\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)\d{1,3}\.\d{1,3}`)
+var ipRE = regexp.MustCompile(`(?:192\.168\.|10\.\d{1,3}\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)\d{1,3}\.\d{1,3}`)
 
 // ponytail: ipconfig 파싱. NIC 다중/IPv6 정밀 처리가 필요해지면 iphlpapi로 교체.
 func privIP() string {
