@@ -55,11 +55,17 @@ func (h *TunHdr) FromName(name string) error {
 	return nil
 }
 
-// DNS 패킷: [12B 헤더][QNAME=라벨][QTYPE=TXT][QCLASS=IN][RR: name ptr, TXT, IN, TTL0, RDLENGTH, RDATA=payload]
+// DNS 패킷: [12B 헤더][len][label][0x00 root][QTYPE][QCLASS][RR: name ptr, TXT, IN, TTL0, RDLENGTH, RDATA]
+// RDATA = 255B 이하 TXT character-string 연속: [len u8][chunk]...
 func FragBuild(txid uint16, isResp bool, hdr TunHdr, payload []byte) []byte {
+	if len(payload) > MaxFrag {
+		panic("protocol: fragment too large")
+	}
 	hdr.PLen = uint16(len(payload))
 	label := hdr.Name()
-	p := make([]byte, 12+1+len(label)+4+12+len(payload))
+	nstr := (len(payload) + 254) / 255
+	rdata := len(payload) + nstr
+	p := make([]byte, 30+len(label)+rdata)
 	o := 0
 	binary.BigEndian.PutUint16(p[o:], txid)
 	o += 2
@@ -77,6 +83,8 @@ func FragBuild(txid uint16, isResp bool, hdr TunHdr, payload []byte) []byte {
 	p[o] = byte(len(label))
 	copy(p[o+1:], label)
 	o += 1 + len(label)
+	p[o] = 0 // root terminator
+	o++
 	p[o], p[o+1] = 0, 16  // QTYPE TXT
 	p[o+2], p[o+3] = 0, 1 // QCLASS IN
 	o += 4
@@ -84,8 +92,17 @@ func FragBuild(txid uint16, isResp bool, hdr TunHdr, payload []byte) []byte {
 	p[o+2], p[o+3] = 0, 16                      // TXT
 	p[o+4], p[o+5] = 0, 1                       // IN
 	p[o+6], p[o+7], p[o+8], p[o+9] = 0, 0, 0, 0 // TTL
-	binary.BigEndian.PutUint16(p[o+10:], uint16(len(payload)))
-	copy(p[o+12:], payload)
+	binary.BigEndian.PutUint16(p[o+10:], uint16(rdata))
+	o += 12
+	for s := 0; s < len(payload); s += 255 {
+		e := s + 255
+		if e > len(payload) {
+			e = len(payload)
+		}
+		p[o] = byte(e - s)
+		copy(p[o+1:], payload[s:e])
+		o += 1 + (e - s)
+	}
 	return p
 }
 
@@ -98,27 +115,36 @@ func FragParse(pkt []byte) (TunHdr, []byte, error) {
 		return h, nil, fmt.Errorf("no answer")
 	}
 	nl := int(pkt[12])
-	if nl == 0 || nl > 63 || 13+nl > len(pkt) {
+	if nl == 0 || nl > 63 || 13+nl >= len(pkt) {
 		return h, nil, fmt.Errorf("bad label len %d", nl)
 	}
 	if err := h.FromName(string(pkt[13 : 13+nl])); err != nil {
 		return h, nil, err
 	}
-	o := 13 + nl // 라벨 끝
-	o += 4       // QTYPE/QCLASS
-	o += 2       // RR name ptr
-	o += 4       // RR TYPE/CLASS
-	o += 4       // TTL
-	if o+2 > len(pkt) {
+	if pkt[13+nl] != 0 {
+		return h, nil, fmt.Errorf("bad root label")
+	}
+	o := 30 + nl // QTYPE/QCLASS(4) + RR fixed 12B
+	if o > len(pkt) {
 		return h, nil, fmt.Errorf("truncated rr")
 	}
-	rd := int(binary.BigEndian.Uint16(pkt[o:]))
-	o += 2
-	if rd == 0 || o+rd > len(pkt) {
+	rd := int(binary.BigEndian.Uint16(pkt[o-2:]))
+	end := o + rd
+	if end > len(pkt) {
 		return h, nil, fmt.Errorf("bad rdlen %d", rd)
 	}
-	h.PLen = uint16(rd)
-	return h, pkt[o : o+rd], nil
+	var frag []byte
+	for o < end {
+		s := int(pkt[o])
+		o++
+		if o+s > end {
+			return h, nil, fmt.Errorf("bad txt string len %d", s)
+		}
+		frag = append(frag, pkt[o:o+s]...)
+		o += s
+	}
+	h.PLen = uint16(len(frag))
+	return h, frag, nil
 }
 
 type Frag struct {

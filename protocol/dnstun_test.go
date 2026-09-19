@@ -33,6 +33,26 @@ func TestFragParseRejects(t *testing.T) {
 	if _, _, err := FragParse(p); err == nil {
 		t.Fatal("want bad-magic err")
 	}
+	p = FragBuild(1, true, TunHdr{Sid: 1, Tot: 1}, []byte{9})
+	p[13+int(p[12])] = 1 // root terminator 변조
+	if _, _, err := FragParse(p); err == nil {
+		t.Fatal("want bad-root err")
+	}
+}
+
+func TestFragMultiStringRoundtrip(t *testing.T) {
+	msg := make([]byte, 600)
+	for i := range msg {
+		msg[i] = byte(i)
+	}
+	p := FragBuild(7, false, TunHdr{Sid: 3, Tot: 1}, msg)
+	_, frag, err := FragParse(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(frag, msg) {
+		t.Fatalf("payload mismatch len=%d", len(frag))
+	}
 }
 
 func TestDefrag(t *testing.T) {
