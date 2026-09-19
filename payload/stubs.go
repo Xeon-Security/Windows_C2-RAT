@@ -9,5 +9,4 @@ func cmdRegWrite(args map[string]any) (bool, any) { return true, nil }
 func cmdSvcs(args map[string]any) (bool, any)     { return true, nil }
 func cmdSvcCtl(args map[string]any) (bool, any)   { return true, nil }
 
-func (c *client) shoot()        {}
 func handleInput(*protocol.Msg) {}
