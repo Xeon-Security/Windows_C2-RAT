@@ -82,8 +82,10 @@ func (s *server) loop() error {
 		if !ok {
 			continue
 		}
+		s.mu.Lock()
 		ss.at = time.Now()
 		ss.addr = addr
+		s.mu.Unlock()
 		dec, err := ss.cipher.Open(raw)
 		if err != nil {
 			continue
@@ -148,21 +150,29 @@ func (s *server) bootstrap(addr *net.UDPAddr, h protocol.TunHdr, frag []byte) er
 }
 
 func (s *server) toClient(sid uint16, m *protocol.Msg) error {
-	ss := s.sess(sid)
-	if ss == nil {
+	s.mu.Lock()
+	ss := s.smap[sid]
+	var ciph *protocol.Cipher
+	var addr *net.UDPAddr
+	if ss != nil {
+		ciph = ss.cipher
+		addr, _ = ss.addr.(*net.UDPAddr)
+	}
+	s.mu.Unlock()
+	if ss == nil || addr == nil {
 		return fmt.Errorf("no session %s", sidHex(sid))
 	}
 	plain, err := m.Encode()
 	if err != nil {
 		return err
 	}
-	ct, err := ss.cipher.Seal(plain)
+	ct, err := ciph.Seal(plain)
 	if err != nil {
 		return err
 	}
 	for _, o := range protocol.FragOffsets(len(ct)) {
 		hh := protocol.TunHdr{Sid: sid, Idx: o.Idx, Tot: o.Tot}
-		if _, err := s.uc.WriteToUDP(protocol.FragBuild(txid(), true, hh, ct[o.Start:o.Start+o.Len]), ss.addr.(*net.UDPAddr)); err != nil {
+		if _, err := s.uc.WriteToUDP(protocol.FragBuild(txid(), true, hh, ct[o.Start:o.Start+o.Len]), addr); err != nil {
 			return err
 		}
 	}
