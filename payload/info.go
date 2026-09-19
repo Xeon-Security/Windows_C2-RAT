@@ -80,7 +80,7 @@ type procEnt struct {
 
 func cmdProcs(args map[string]any) (bool, any) {
 	snap, _, _ := kernel32.NewProc("CreateToolhelp32Snapshot").Call(2, 0) // TH32CS_SNAPPROCESS
-	if snap == 0 {
+	if snap == 0 || snap == ^uintptr(0) {                                 // 0 or INVALID_HANDLE_VALUE
 		return false, nil
 	}
 	defer closeHnd.Call(snap)
