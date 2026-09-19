@@ -1,0 +1,69 @@
+package protocol
+
+import (
+	"bytes"
+	"testing"
+	"time"
+)
+
+func TestHdrRoundtrip(t *testing.T) {
+	h := TunHdr{Sid: 5, Seq: 99, Idx: 2, Tot: 3}
+	p := FragBuild(0x1234, true, h, []byte{1, 2, 3})
+	gh, frag, err := FragParse(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gh.Sid != 5 || gh.Seq != 99 || gh.Idx != 2 || gh.Tot != 3 {
+		t.Fatalf("hdr %+v", gh)
+	}
+	if gh.PLen != 3 {
+		t.Fatalf("plen %d", gh.PLen)
+	}
+	if !bytes.Equal(frag, []byte{1, 2, 3}) {
+		t.Fatalf("frag %v", frag)
+	}
+}
+
+func TestFragParseRejects(t *testing.T) {
+	if _, _, err := FragParse([]byte{0, 1}); err == nil {
+		t.Fatal("want short err")
+	}
+	if _, _, err := FragParse(make([]byte, 64)); err == nil {
+		t.Fatal("want bad-magic err")
+	}
+}
+
+func TestDefrag(t *testing.T) {
+	msg := make([]byte, 2500) // 3 frags: 1024/1024/452
+	for i := range msg {
+		msg[i] = byte(i)
+	}
+	d := NewDefrag()
+	var got []byte
+	ok := false
+	for _, o := range FragOffsets(len(msg)) {
+		h := TunHdr{Sid: 7, Seq: o.Idx, Idx: o.Idx, Tot: o.Tot}
+		if got, ok = d.Feed(h, msg[o.Start:o.Start+o.Len]); !ok {
+			continue
+		}
+	}
+	if !ok || !bytes.Equal(got, msg) {
+		t.Fatal("reassemble failed")
+	}
+	// 1프래그먼트는 즉시 반환
+	if out, ok := NewDefrag().Feed(TunHdr{Sid: 1, Tot: 1}, []byte{9}); !ok || out[0] != 9 {
+		t.Fatal("single frag")
+	}
+}
+
+func TestDefragTimeout(t *testing.T) {
+	old := defragTO
+	defragTO = time.Millisecond
+	defer func() { defragTO = old }()
+	d := NewDefrag()
+	d.Feed(TunHdr{Sid: 9, Idx: 0, Tot: 2}, []byte{1})
+	time.Sleep(3 * time.Millisecond)
+	if _, ok := d.Feed(TunHdr{Sid: 9, Idx: 1, Tot: 2}, []byte{2}); ok {
+		t.Fatal("timeout should reset")
+	}
+}
