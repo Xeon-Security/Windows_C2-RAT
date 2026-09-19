@@ -28,7 +28,9 @@ func TestFragParseRejects(t *testing.T) {
 	if _, _, err := FragParse([]byte{0, 1}); err == nil {
 		t.Fatal("want short err")
 	}
-	if _, _, err := FragParse(make([]byte, 64)); err == nil {
+	p := FragBuild(1, true, TunHdr{Sid: 1, Tot: 1}, []byte{9})
+	p[13] = '0' // 첫 QNAME 라벨 글자 변조 → magic 불일치
+	if _, _, err := FragParse(p); err == nil {
 		t.Fatal("want bad-magic err")
 	}
 }
