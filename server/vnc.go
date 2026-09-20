@@ -30,9 +30,13 @@ func (s *server) vncRegister(sid uint16) (chan io.ReadWriteCloser, bool) {
 	return ch, true
 }
 
-func (s *server) vncUnregister(sid uint16) {
+// vncUnregister: 자신의 대기 채널일 때만 제거한다.
+// (늦게 끝나는 이전 커넥션의 정리가 새 커넥션의 등록을 지우는 것을 막는다.)
+func (s *server) vncUnregister(sid uint16, ch chan io.ReadWriteCloser) {
 	s.vmu.Lock()
-	delete(s.vncWait, sid)
+	if s.vncWait[sid] == ch {
+		delete(s.vncWait, sid)
+	}
 	s.vmu.Unlock()
 }
 
@@ -81,7 +85,7 @@ func (s *server) handleVNCWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "vnc already open", http.StatusConflict)
 		return
 	}
-	defer s.vncUnregister(sid)
+	defer s.vncUnregister(sid, ch)
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -93,13 +97,16 @@ func (s *server) handleVNCWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var st io.ReadWriteCloser
+	// ponytail: 스트림을 기다리는 동안 브라우저 종료를 감지하지 못한다(NetConn이 그 후 리더를
+	// 차지하므로 CloseRead/Ping 병용 불가). 탭을 닫은 뒤 vncWaitTO(8초) 안에 다시 열면 409가
+	// 날 수 있음. 업그레이드: NetConn 대신 리더를 직접 소유하는 복사 루프로 바꾸면 즉시 감지 가능.
 	select {
 	case st = <-ch:
 	case <-time.After(vncWaitTO):
 	}
 	if st == nil {
 		// 타임아웃 직후 도착한 스트림을 회수해 닫는다(고아 스트림 방지).
-		s.vncUnregister(sid)
+		s.vncUnregister(sid, ch)
 		select {
 		case st = <-ch:
 			_ = st.Close()

@@ -35,15 +35,22 @@ func TestVNCWaiterExclusive(t *testing.T) {
 	defer uc.Close()
 	base, _ := protocol.BaseKey()
 	s, _ := newServer(uc, base)
-	if _, ok := s.vncRegister(3); !ok {
+	ch, ok := s.vncRegister(3)
+	if !ok {
 		t.Fatal("first register")
 	}
 	if _, ok := s.vncRegister(3); ok {
 		t.Fatal("second register must fail")
 	}
-	s.vncUnregister(3)
+	s.vncUnregister(3, ch)
 	if _, ok := s.vncRegister(3); !ok {
 		t.Fatal("re-register after unregister")
+	}
+	// 다른 채널로 unregister하면 현재 등록이 유지되어야 한다.
+	other := make(chan io.ReadWriteCloser, 1)
+	s.vncUnregister(3, other)
+	if s.vncWait[3] == nil {
+		t.Fatal("stale unregister must not remove the current waiter")
 	}
 }
 
@@ -152,14 +159,22 @@ func TestHandleVNCLifecycle(t *testing.T) {
 		}
 	})
 
-	// 3) 동시 접속 거절(409): 첫 WS가 대기 중일 때 두 번째 Dial은 실패해야 함
+	// 3) 동시 접속 거절(409): 대기자를 테스트가 직접 등록해 결정적으로 검증한다.
+	// (이전 구현은 첫 WS 핸들러의 수명에 의존해 간헐 실패했다.)
 	t.Run("busy", func(t *testing.T) {
+		ch, ok := s.vncRegister(sid)
+		if !ok {
+			t.Fatal("register: no waiter expected")
+		}
+		defer s.vncUnregister(sid, ch)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		ws1 := dial(t)
-		defer ws1.CloseNow() // 핸드셰이크 대기 없이 즉시 종료(핸들러는 vncWaitTO 만료 시 정리)
-		if _, _, err := websocket.Dial(ctx, wsURL, nil); err == nil {
+		_, resp, err := websocket.Dial(ctx, wsURL, nil)
+		if err == nil {
 			t.Fatal("second concurrent /vnc must be rejected")
+		}
+		if resp == nil || resp.StatusCode != http.StatusConflict {
+			t.Fatalf("want 409, got %v (err=%v)", resp, err)
 		}
 	})
 }
