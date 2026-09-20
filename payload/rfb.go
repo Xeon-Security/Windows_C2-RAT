@@ -193,9 +193,29 @@ func rfbHandshake(rw io.ReadWriter, w, h uint16, name string) error {
 	return err
 }
 
-// writeTightJPEG: FramebufferUpdate 1개 rect, Tight(7) JPEG, stream 0
+// writeTightJPEG: FramebufferUpdate 1개 rect, Tight(7) JPEG, stream 0.
+// JPEG 길이는 Tight compact length(1~3바이트, 상위 비트 연쇄)로 인코딩한다.
 func writeTightJPEG(w io.Writer, x, y, width, height uint16, jpg []byte) error {
-	buf := make([]byte, 20+len(jpg))
+	n := len(jpg)
+	if n > 0x3FFFFF { // compact length 최대치(4194303)
+		return fmt.Errorf("jpeg too large for tight: %d", n)
+	}
+	var l [3]byte
+	ln := 1
+	switch {
+	case n <= 0x7F:
+		l[0] = byte(n)
+	case n <= 0x3FFF:
+		ln = 2
+		l[0] = byte(n&0x7F) | 0x80
+		l[1] = byte(n >> 7)
+	default:
+		ln = 3
+		l[0] = byte(n&0x7F) | 0x80
+		l[1] = byte((n>>7)&0x7F) | 0x80
+		l[2] = byte(n >> 14)
+	}
+	buf := make([]byte, 17+ln+n)
 	binary.BigEndian.PutUint16(buf[0:2], 0) // FramebufferUpdate
 	binary.BigEndian.PutUint16(buf[2:4], 1) // rect 수
 	binary.BigEndian.PutUint16(buf[4:6], x)
@@ -204,10 +224,8 @@ func writeTightJPEG(w io.Writer, x, y, width, height uint16, jpg []byte) error {
 	binary.BigEndian.PutUint16(buf[10:12], height)
 	binary.BigEndian.PutUint32(buf[12:16], encTight)
 	buf[16] = 0x90 // JPEG + stream 0
-	buf[17] = byte(len(jpg) >> 16)
-	buf[18] = byte(len(jpg) >> 8)
-	buf[19] = byte(len(jpg))
-	copy(buf[20:], jpg)
+	copy(buf[17:], l[:ln])
+	copy(buf[17+ln:], jpg)
 	_, err := w.Write(buf)
 	return err
 }
