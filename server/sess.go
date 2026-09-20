@@ -216,12 +216,18 @@ type wsOut struct {
 
 type wsNode struct{ c *websocket.Conn }
 
+var wsWriteTO = 5 * time.Second // 느린 ws 클라이언트가 UDP 수신 루프를 무한 대기시키지 않도록
+
 func (w *wsNode) send(o *wsOut) {
 	b, err := json.Marshal(o)
 	if err != nil {
 		return
 	}
-	_ = w.c.Write(context.Background(), websocket.MessageText, b)
+	ctx, cancel := context.WithTimeout(context.Background(), wsWriteTO)
+	defer cancel()
+	if err := w.c.Write(ctx, websocket.MessageText, b); err != nil {
+		_ = w.c.CloseNow() // 리더 고루틴이 delWS로 정리
+	}
 }
 
 func (s *server) addWS(w *wsNode) {
