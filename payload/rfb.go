@@ -73,6 +73,8 @@ func rfbServe(rw io.ReadWriter) error {
 		return err
 	}
 	var last byte
+	var wantCursor bool
+	var cur cursorState
 	for {
 		var t [1]byte
 		if _, err := io.ReadFull(rw, t[:]); err != nil {
@@ -83,13 +85,20 @@ func rfbServe(rw io.ReadWriter) error {
 			if err := skipN(rw, 19); err != nil {
 				return err
 			}
-		case 2: // SetEncodings: 1 pad + count u16 + 4*count
+		case 2: // SetEncodings: 1 pad + count u16 + 4*count (RichCursor 요청 여부 확인)
 			var hdr [3]byte
 			if _, err := io.ReadFull(rw, hdr[:]); err != nil {
 				return err
 			}
-			if err := skipN(rw, 4*int(binary.BigEndian.Uint16(hdr[1:3]))); err != nil {
+			n := int(binary.BigEndian.Uint16(hdr[1:3]))
+			buf := make([]byte, 4*n)
+			if _, err := io.ReadFull(rw, buf); err != nil {
 				return err
+			}
+			for i := 0; i < n; i++ {
+				if binary.BigEndian.Uint32(buf[4*i:]) == encCursor {
+					wantCursor = true
+				}
 			}
 		case 3: // FramebufferUpdateRequest: incremental + x,y,w,h
 			var req [9]byte
@@ -103,6 +112,11 @@ func rfbServe(rw io.ReadWriter) error {
 					return err
 				}
 				continue
+			}
+			if wantCursor {
+				if err := sendCursorIfChanged(rw, &cur); err != nil {
+					return err
+				}
 			}
 			if err := writeTightJPEG(rw, 0, 0, uint16(w), uint16(h), jpg); err != nil {
 				return err
