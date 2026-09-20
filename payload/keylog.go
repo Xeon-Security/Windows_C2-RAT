@@ -68,14 +68,15 @@ func klHook(res chan klStart) {
 	var m [48]byte
 	for {
 		r, _, _ := getMsg.Call(uintptr(unsafe.Pointer(&m[0])), 0, 0, 0)
-		if r == 0 { // WM_QUIT
+		if r == 0 || int32(r) < 0 { // WM_QUIT 또는 오류(-1)
 			return
 		}
 	}
 }
 
-func klProc(hk uintptr, wm int32, wp uintptr, lp unsafe.Pointer) uintptr {
-	if lp != nil {
+// klProc는 LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) — 콜백 인자는 정확히 3개
+func klProc(nCode, wParam uintptr, lp unsafe.Pointer) uintptr {
+	if nCode == 0 && lp != nil { // HC_ACTION
 		var ks kbll
 		copy(unsafe.Slice((*byte)(unsafe.Pointer(&ks)), unsafe.Sizeof(ks)),
 			unsafe.Slice((*byte)(lp), unsafe.Sizeof(ks)))
@@ -85,7 +86,7 @@ func klProc(hk uintptr, wm int32, wp uintptr, lp unsafe.Pointer) uintptr {
 		default:
 		}
 	}
-	r, _, _ := nextHook.Call(hk, uintptr(wm), wp, uintptr(lp))
+	r, _, _ := nextHook.Call(0, nCode, wParam, uintptr(lp)) // hhk는 무시됨(MSDN)
 	return r
 }
 
