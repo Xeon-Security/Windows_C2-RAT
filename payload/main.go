@@ -11,7 +11,7 @@ import (
 const quicPort = 443
 
 func main() {
-	remote := flag.String("server", "192.168.1.20", "kali C2 주소")
+	remote := flag.String("server", "192.168.204.128", "kali C2 주소")
 	flag.Parse()
 	ip := net.ParseIP(*remote)
 	if ip == nil {
