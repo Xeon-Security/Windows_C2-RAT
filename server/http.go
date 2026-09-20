@@ -45,6 +45,7 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(4 << 20) // 지 업로드(b64 JPEG) 수용
 	node := &wsNode{c: conn}
 	s.addWS(node)
 	defer func() {

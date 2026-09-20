@@ -78,6 +78,12 @@ func TestDefrag(t *testing.T) {
 	}
 }
 
+func TestDefragRejectsHugeTot(t *testing.T) {
+	if _, ok := NewDefrag().Feed(TunHdr{Sid: 3, Idx: 0, Tot: 65535}, []byte{1}); ok {
+		t.Fatal("huge Tot must be rejected")
+	}
+}
+
 func TestDefragTimeout(t *testing.T) {
 	old := defragTO
 	defragTO = time.Millisecond

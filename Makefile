@@ -3,8 +3,9 @@
 all: payload server
 
 test:
-	go vet ./...
-	go test ./...
+	go vet ./protocol ./server
+	go test ./protocol ./server
+	GOOS=windows GOARCH=amd64 go vet ./payload
 
 payload:
 	mkdir -p dist

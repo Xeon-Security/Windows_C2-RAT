@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -25,7 +26,7 @@ func TestMsgRoundtrip(t *testing.T) {
 }
 
 func TestMsgRes(t *testing.T) {
-	r := (&Msg{T: TReq, ID: "ab"}).Res("ab", false, map[string]string{"err": "x"})
+	r := (&Msg{T: TReq, ID: "ab"}).Res("ab", false, map[string]string{"err": "boom"})
 	b, _ := r.Encode()
 	var g Msg
 	if err := g.Decode(b); err != nil {
@@ -33,5 +34,8 @@ func TestMsgRes(t *testing.T) {
 	}
 	if g.T != TRes || g.OK == nil || *g.OK {
 		t.Fatalf("res %+v", g)
+	}
+	if len(g.D) == 0 || !strings.Contains(string(g.D), "err") {
+		t.Fatalf("want failure detail in d, got %q", string(g.D))
 	}
 }

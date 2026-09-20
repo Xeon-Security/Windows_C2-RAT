@@ -64,7 +64,7 @@ func (m *Msg) Flat() map[string]any {
 
 func (m *Msg) Res(id string, ok bool, data any) *Msg {
 	var d json.RawMessage
-	if ok && data != nil {
+	if data != nil {
 		d, _ = json.Marshal(data)
 	}
 	return &Msg{T: TRes, ID: id, OK: &ok, D: d}

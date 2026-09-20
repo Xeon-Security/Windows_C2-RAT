@@ -152,7 +152,10 @@ function onres(m) {
     return;
   }
   const info = $("info");
-  if (info) info.textContent = JSON.stringify(m.d ?? {}, null, 1);
+  if (info) {
+    if (m.ok === false) info.textContent = "오류: " + ((m.d && m.d.err) || "unknown");
+    else info.textContent = JSON.stringify(m.d ?? {}, null, 1);
+  }
 }
 
 function onframe(m) {

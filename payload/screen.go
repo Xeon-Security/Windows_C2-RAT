@@ -48,7 +48,7 @@ func grab() ([]byte, error) {
 	w, _, _ := getCaps.Call(hdc, 8)  // HORZRES
 	h, _, _ := getCaps.Call(hdc, 10) // VERTRES
 	if w == 0 || h == 0 {
-		releaseDC.Call(hdc, 0)
+		releaseDC.Call(0, hdc)
 		return nil, fmt.Errorf("display caps failed")
 	}
 	W, H := int(w), int(h)
@@ -63,7 +63,7 @@ func grab() ([]byte, error) {
 	dib, _, _ := createDIB.Call(mdc, uintptr(unsafe.Pointer(&bmi)), 0, uintptr(unsafe.Pointer(&bits)), 0, 0)
 	if dib == 0 || bits == nil {
 		deleteDC.Call(mdc)
-		releaseDC.Call(hdc, 0)
+		releaseDC.Call(0, hdc)
 		return nil, fmt.Errorf("CreateDIBSection failed")
 	}
 	old, _, _ := selectObj.Call(mdc, dib)

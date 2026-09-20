@@ -11,6 +11,7 @@ import (
 
 const (
 	MaxFrag  = 1024   // DNS 패킷당 payload 상한
+	maxFrags = 8192   // ~8MiB 메시지 상한 (MaxFrag*8192)
 	DNSMagic = 0x4E44 // "DN"
 )
 
@@ -197,6 +198,9 @@ func (d *Defrag) Feed(h TunHdr, frag []byte) ([]byte, bool) {
 	}
 	if h.Tot <= 1 {
 		return frag, true
+	}
+	if h.Tot > maxFrags {
+		return nil, false
 	}
 	f := d.p[h.Sid]
 	if f == nil {
