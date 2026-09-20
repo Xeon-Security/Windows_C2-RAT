@@ -202,7 +202,7 @@ type wsOut struct {
 	T   string              `json:"t"`
 	SID string              `json:"sid,omitempty"`
 	ID  string              `json:"id,omitempty"`
-	OK  bool                `json:"ok,omitempty"`
+	OK  *bool               `json:"ok,omitempty"`
 	J   string              `json:"j,omitempty"`
 	D   json.RawMessage     `json:"d,omitempty"`
 	MS  []map[string]string `json:"ms,omitempty"`
@@ -248,11 +248,7 @@ func (s *server) pushMachines() {
 }
 
 func (s *server) broadcast(m *protocol.Msg) {
-	ok := false
-	if m.OK != nil {
-		ok = *m.OK
-	}
 	for _, w := range s.wsl() {
-		w.send(&wsOut{T: "res", SID: m.SID, ID: m.ID, OK: ok, D: m.D})
+		w.send(&wsOut{T: "res", SID: m.SID, ID: m.ID, OK: m.OK, D: m.D})
 	}
 }

@@ -37,7 +37,7 @@ func (s *server) serveHTTP(port int) {
 		_, _ = w.Write(b)
 	})
 	mux.HandleFunc("/ws", s.handleWS)
-	_ = http.ListenAndServe(fmt.Sprintf(":%d", port), mux)
+	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", port), mux))
 }
 
 func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
@@ -71,7 +71,8 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 			a, _ := json.Marshal(map[string]any{"cmd": u.Cmd, "args": u.Args})
 			if err := s.toClient(uint16(sid64), &protocol.Msg{T: protocol.TReq, ID: u.ID, A: a}); err != nil {
 				d, _ := json.Marshal(map[string]string{"err": err.Error()})
-				node.send(&wsOut{T: "res", SID: u.SID, ID: u.ID, OK: false, D: d})
+				no := false
+				node.send(&wsOut{T: "res", SID: u.SID, ID: u.ID, OK: &no, D: d})
 			}
 		case "inp":
 			a, _ := json.Marshal(u.Args)

@@ -81,3 +81,52 @@ func TestWSRelay(t *testing.T) {
 		t.Fatalf("cmd %q", gm.Cmd())
 	}
 }
+
+func TestWSErrorReply(t *testing.T) {
+	uc, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	base, _ := protocol.BaseKey()
+	s, err := newServer(uc, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go s.loop()
+	ts := httptest.NewServer(http.HandlerFunc(s.handleWS))
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, strings.Replace(ts.URL, "http://", "ws://", 1)+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+	if _, _, err := ws.Read(ctx); err != nil { // machines push
+		t.Fatal(err)
+	}
+	if err := ws.Write(ctx, websocket.MessageText,
+		[]byte(`{"sid":"00ff","t":"req","id":"e1","cmd":"sysinfo","args":{}}`)); err != nil {
+		t.Fatal(err)
+	}
+	_, b, err := ws.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		T  string          `json:"t"`
+		ID string          `json:"id"`
+		OK *bool           `json:"ok"`
+		D  json.RawMessage `json:"d"`
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.T != "res" || out.ID != "e1" || out.OK == nil || *out.OK {
+		t.Fatalf("want res ok=false with err, got %s", string(b))
+	}
+	if !strings.Contains(string(out.D), "err") {
+		t.Fatalf("want err detail, got %s", string(out.D))
+	}
+}
