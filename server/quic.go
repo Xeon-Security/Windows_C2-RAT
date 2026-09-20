@@ -37,7 +37,7 @@ func serveQUIC(s *server, addr string) {
 	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 	ln, err := quic.ListenAddr(addr, &tls.Config{
 		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{"rnat/1"},
+		NextProtos:   []string{"h3"},
 	}, nil)
 	if err != nil {
 		log.Fatalf("quic listen: %v", err)

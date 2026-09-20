@@ -104,7 +104,7 @@ func (c *client) shoot() {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	conn, err := quic.DialAddr(ctx, net.JoinHostPort(c.host.String(), "443"),
-		&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"rnat/1"}}, nil)
+		&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}}, nil)
 	if err != nil {
 		log.Printf("quic: %v", err)
 		return
