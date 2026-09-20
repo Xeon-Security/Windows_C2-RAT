@@ -173,6 +173,9 @@ func (c *client) handle(m *protocol.Msg) (bool, any) {
 		return cmdSvcs(m.Args())
 	case protocol.CmdSvcCtl:
 		return cmdSvcCtl(m.Args())
+	case protocol.CmdVNC:
+		go c.serveVNC()
+		return true, nil
 	}
 	return false, map[string]string{"err": "unknown command"}
 }

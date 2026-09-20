@@ -18,8 +18,9 @@ const (
 	CmdHost     = "host"
 	CmdRegRead  = "regread"
 	CmdRegWrite = "regwrite"
-	CmdSvcs     = "svcs"
-	CmdSvcCtl   = "svcctl"
+	CmdSvcs = "svcs"
+	CmdSvcCtl = "svcctl"
+	CmdVNC = "vnc"
 )
 
 // req 의 A 필드 형태: {"cmd":"...","args":{...}}

@@ -97,10 +97,11 @@ func (c *client) shoot() {
 		log.Printf("capture seal: %v", err)
 		return
 	}
-	buf := make([]byte, 2+4+len(plain))
+	buf := make([]byte, 2+1+4+len(plain))
 	binary.BigEndian.PutUint16(buf[0:2], c.sid)
-	binary.BigEndian.PutUint32(buf[2:6], uint32(len(plain)))
-	copy(buf[6:], plain)
+	buf[2] = 0 // kind: 화면 프레임
+	binary.BigEndian.PutUint32(buf[3:7], uint32(len(plain)))
+	copy(buf[7:], plain)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	conn, err := quic.DialAddr(ctx, net.JoinHostPort(c.host.String(), "443"),
