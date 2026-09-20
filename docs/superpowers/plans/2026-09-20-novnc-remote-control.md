@@ -495,3 +495,10 @@ git commit -m "feat(web): vendor noVNC 1.7.0 and add live VNC tab"
 - Task 2 구현자 수정(승인): 8초 타임아웃 경로의 늦은 스트림 드레인(누수 방지).
 - Task 3 리뷰 Minor 수리: 비동기 import 경합/머신 전환 시 상태 표시 가드.
 - 알려진 제약: payload/rsrc_windows_amd64.syso(requireAdministrator 매니페스트) 때문에 비관리자 셸에서 go test ./payload가 실행되지 않음(740). 관리자 셸에서 실행하거나 테스트 동안 .syso를 잠시 길 것. kali의 make test는 payload 테스트를 실행하지 않으므로 영향 없음.
+
+## 변경(사용자 요청): 새 탭 독립 뷰어
+
+- `server/web/vnc.html` 추가 — `?sid=` 로 접속하는 독립 noVNC 페이지(운영자 UI 임베드 제거).
+- `server/http.go` — `web/vnc.html` embed + `/vnc.html` 라우트(페이지 서밍 헬퍼로 index와 통합).
+- `server/web/index.html` — 인페이지 RFB 임베드/상태/끊기 버튼 제거, "새 탭에서 VNC 열기"(`window.open('/vnc.html?sid=')`)로 대체.
+- UI의 `rq("vnc")` 제거: `/vnc` WS 접속 시 서버 브리지가 payload에 `CmdVNC`를 보내므로 불필요(중복 스트림 요청도 함께 제거됨).
