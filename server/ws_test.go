@@ -1,0 +1,83 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	websocket "nhooyr.io/websocket"
+
+	"rhkwp/protocol"
+)
+
+func TestWSRelay(t *testing.T) {
+	uc, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	base, _ := protocol.BaseKey()
+	s, err := newServer(uc, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go s.loop()
+	c, sc, sid := fakeClient(t, s, uc)
+	ts := httptest.NewServer(http.HandlerFunc(s.handleWS))
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, strings.Replace(ts.URL, "http://", "ws://", 1)+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close(websocket.StatusNormalClosure, "")
+	// 1) machines 푸시
+	_, b, err := ws.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out wsOut
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.T != "machines" || len(out.MS) != 1 || out.MS[0]["host"] != "FAKE" {
+		t.Fatalf("machines %+v", out)
+	}
+	// 2) 브라우저 req → DNS 터널로 클라이언트에 도착
+	if err := ws.Write(ctx, websocket.MessageText,
+		[]byte(fmt.Sprintf(`{"sid":"%s","t":"req","id":"q1","cmd":"sysinfo","args":{}}`, sidHex(sid)))); err != nil {
+		t.Fatal(err)
+	}
+	pkt := make([]byte, 4096)
+	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	n, _, err := c.ReadFromUDP(pkt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, frag, err := protocol.FragParse(pkt[:n])
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := protocol.NewDefrag().Feed(h, frag)
+	if !ok {
+		t.Fatal("incomplete")
+	}
+	dec, err := sc.Open(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gm protocol.Msg
+	if err := gm.Decode(dec); err != nil {
+		t.Fatal(err)
+	}
+	if gm.Cmd() != protocol.CmdSysinfo {
+		t.Fatalf("cmd %q", gm.Cmd())
+	}
+}
