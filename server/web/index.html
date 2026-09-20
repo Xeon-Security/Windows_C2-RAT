@@ -51,10 +51,17 @@ const el = $("list");
 el.innerHTML = "";
 (ms || []).forEach((x) => {
 const d = document.createElement("div");
-d.className = "m" + (cur && cur.sid === x.sid ? " sel" : "");
-d.innerHTML = `<b>${x.host}</b><br><span style="color:#789">${x.ip} · ${x.sid}</span>`;
-d.onclick = () => { cur = x; renderList(ms); pane(); };
-el.appendChild(d);
+  d.className = "m" + (cur && cur.sid === x.sid ? " sel" : "");
+  const b = document.createElement("b");
+  b.textContent = x.host;
+  d.appendChild(b);
+  d.appendChild(document.createElement("br"));
+  const s = document.createElement("span");
+  s.style.color = "#789";
+  s.textContent = `${x.ip} · ${x.sid}`;
+  d.appendChild(s);
+  d.onclick = () => { cur = x; renderList(ms); pane(); };
+  el.appendChild(d);
 });
 }
 
@@ -115,22 +122,42 @@ cv.addEventListener("keyup", (e) => inp({ k: "key", vk: e.keyCode, up: 1 }));
 }
 
 function onres(m) {
-const cmd = pend[m.id];
-if (cmd === "svcs" && Array.isArray(m.d)) {
-const rows = m.d.map((r) =>
-`<tr><td>${r.n}</td><td>${r.s}</td><td>${r.p}</td>
-<td><button onclick="window._ctl('${r.n}','start')">시작</button>
-<button onclick="window._ctl('${r.n}','stop')">중지</button></td></tr>`).join("");
-$("svcs").innerHTML = `<table><tr><th>서비스</th><th>상태</th><th>PID</th><th></th></tr>${rows}</table>`;
-return;
+  const cmd = pend[m.id];
+  delete pend[m.id];
+  if (cmd === "svcs" && Array.isArray(m.d)) {
+    const el = $("svcs");
+    el.innerHTML = "";
+    const t = document.createElement("table");
+    const hr = t.insertRow();
+    ["서비스", "상태", "PID", ""].forEach((h) => {
+      const th = document.createElement("th");
+      th.textContent = h;
+      hr.appendChild(th);
+    });
+    m.d.forEach((r) => {
+      const tr = t.insertRow();
+      [r.n, r.s, r.p].forEach((v) => {
+        const td = tr.insertCell();
+        td.textContent = v;
+      });
+      const td = tr.insertCell();
+      ["start", "stop"].forEach((a) => {
+        const bt = document.createElement("button");
+        bt.textContent = a;
+        bt.addEventListener("click", () => rq("svcctl", { n: r.n, a }));
+        td.appendChild(bt);
+      });
+    });
+    el.appendChild(t);
+    return;
+  }
+  const info = $("info");
+  if (info) info.textContent = JSON.stringify(m.d ?? {}, null, 1);
 }
-const info = $("info");
-if (info) info.textContent = JSON.stringify(m.d ?? {}, null, 1);
-}
-window._ctl = (n, a) => rq("svcctl", { n, a });
 
 function onframe(m) {
-const cv = $("cv");
+  if (!cur || m.sid !== cur.sid) return;
+  const cv = $("cv");
 if (!cv) return;
 const img = new Image();
 img.onload = () => cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
