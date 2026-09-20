@@ -9,7 +9,7 @@ test:
 
 payload:
 	mkdir -p dist
-	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/test.exe ./payload
+	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui" -o dist/test.exe ./payload
 
 server:
 	mkdir -p dist
