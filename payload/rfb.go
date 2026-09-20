@@ -99,6 +99,9 @@ func rfbServe(rw io.ReadWriter) error {
 			jpg, err := grab()
 			if err != nil {
 				log.Printf("vnc grab: %v", err)
+				if _, err := rw.Write([]byte{0, 0, 0, 0}); err != nil { // 0-rect update: 클라이언트 재요청 유지
+					return err
+				}
 				continue
 			}
 			if err := writeTightJPEG(rw, 0, 0, uint16(w), uint16(h), jpg); err != nil {

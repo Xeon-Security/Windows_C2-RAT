@@ -8,23 +8,24 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/quic-go/quic-go"
 	websocket "nhooyr.io/websocket"
 
 	"rhkwp/protocol"
 )
 
+var vncWaitTO = 8 * time.Second
+
 // vncRegister: sid별 대기 채널 등록. 이미 대기자가 있으면 false.
-func (s *server) vncRegister(sid uint16) (chan *quic.Stream, bool) {
+func (s *server) vncRegister(sid uint16) (chan io.ReadWriteCloser, bool) {
 	s.vmu.Lock()
 	defer s.vmu.Unlock()
 	if s.vncWait == nil {
-		s.vncWait = map[uint16]chan *quic.Stream{}
+		s.vncWait = map[uint16]chan io.ReadWriteCloser{}
 	}
 	if _, ok := s.vncWait[sid]; ok {
 		return nil, false
 	}
-	ch := make(chan *quic.Stream, 1)
+	ch := make(chan io.ReadWriteCloser, 1)
 	s.vncWait[sid] = ch
 	return ch, true
 }
@@ -37,7 +38,7 @@ func (s *server) vncUnregister(sid uint16) {
 
 // attachVNC: 페이로드가 연 kind=1 스트림을 대기 중인 웹소켓에 넘긴다.
 // 대기자가 없거나 이미 배정됐으면 false (호출측이 스트림을 닫는다).
-func (s *server) attachVNC(sid uint16, st *quic.Stream) bool {
+func (s *server) attachVNC(sid uint16, st io.ReadWriteCloser) bool {
 	s.vmu.Lock()
 	defer s.vmu.Unlock()
 	ch := s.vncWait[sid]
@@ -91,12 +92,10 @@ func (s *server) handleVNCWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusInternalError, "vnc dial failed")
 		return
 	}
-	waitCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	var st *quic.Stream
+	var st io.ReadWriteCloser
 	select {
 	case st = <-ch:
-	case <-waitCtx.Done():
+	case <-time.After(vncWaitTO):
 	}
 	if st == nil {
 		// 타임아웃 직후 도착한 스트림을 회수해 닫는다(고아 스트림 방지).

@@ -13,7 +13,6 @@ body { margin:0; display:flex; height:100vh; background:#111; color:#ddd; font:1
 button { background:#244; color:#ddd; border:0; padding:4px 9px; margin-right:4px; cursor:pointer }
 button:hover { background:#366 }
 canvas { border:1px solid #444; background:#000; max-width:100%; display:block; margin:8px 0 }
-#vncc canvas { max-width:100%; border:1px solid #444 }
 input, select { background:#1a1a1a; color:#ddd; border:1px solid #444; padding:3px; margin:2px 0 }
 table { border-collapse:collapse; margin-top:6px }
 td, th { border:1px solid #333; padding:2px 7px }
@@ -116,7 +115,9 @@ $("b-vnc").onclick = async () => {
 if (rfb || !cur) return;
 const sid = cur.sid, el = $("vncc"), st = $("vncst");
 rq("vnc");
-const { default: RFB } = await import("./novnc/core/rfb.js");
+let RFB;
+try { ({ default: RFB } = await import("./novnc/core/rfb.js")); }
+catch (e) { st.textContent = "noVNC 로드 실패"; return; }
 if (!cur || cur.sid !== sid || el !== $("vncc")) return; // 탭이 바뀌면 중단
 st.textContent = "연결 중…";
 const inst = new RFB(el, `ws://${location.host}/vnc?sid=${sid}`);

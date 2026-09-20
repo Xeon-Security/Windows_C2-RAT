@@ -6,13 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	mrand "math/rand"
 	"net"
 	"sync"
 	"time"
 
-	"github.com/quic-go/quic-go"
 	websocket "nhooyr.io/websocket"
 
 	"rhkwp/protocol"
@@ -33,11 +33,11 @@ type server struct {
 	uc      *net.UDPConn
 	base    *protocol.Cipher
 	next    uint16
-smap map[uint16]*sess
+	smap    map[uint16]*sess
 	sdefrag *protocol.Defrag
-	ws []*wsNode
-	vmu sync.Mutex
-	vncWait map[uint16]chan *quic.Stream
+	ws      []*wsNode
+	vmu     sync.Mutex
+	vncWait map[uint16]chan io.ReadWriteCloser
 }
 
 func newServer(uc *net.UDPConn, base *protocol.Cipher) (*server, error) {
