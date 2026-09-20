@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"strconv"
@@ -14,7 +15,7 @@ import (
 	"rhkwp/protocol"
 )
 
-//go:embed web/index.html
+//go:embed web/index.html web/novnc
 var webFS embed.FS
 
 type uiMsg struct {
@@ -36,6 +37,9 @@ func (s *server) serveHTTP(port int) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(b)
 	})
+	if sub, err := fs.Sub(webFS, "web/novnc"); err == nil {
+		mux.Handle("/novnc/", http.StripPrefix("/novnc/", http.FileServer(http.FS(sub))))
+	}
 	mux.HandleFunc("/ws", s.handleWS)
 	mux.HandleFunc("/vnc", s.handleVNCWS)
 	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", port), mux))

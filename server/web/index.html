@@ -13,6 +13,7 @@ body { margin:0; display:flex; height:100vh; background:#111; color:#ddd; font:1
 button { background:#244; color:#ddd; border:0; padding:4px 9px; margin-right:4px; cursor:pointer }
 button:hover { background:#366 }
 canvas { border:1px solid #444; background:#000; max-width:100%; display:block; margin:8px 0 }
+#vncc canvas { max-width:100%; border:1px solid #444 }
 input, select { background:#1a1a1a; color:#ddd; border:1px solid #444; padding:3px; margin:2px 0 }
 table { border-collapse:collapse; margin-top:6px }
 td, th { border:1px solid #333; padding:2px 7px }
@@ -26,6 +27,7 @@ h3 { margin:14px 0 6px }
 <script>
 const ws = new WebSocket(`ws://${location.host}/ws`);
 let cur = null;
+let rfb = null;
 const pend = {};
 
 const $ = (id) => document.getElementById(id);
@@ -66,6 +68,7 @@ const d = document.createElement("div");
 }
 
 function pane() {
+if (rfb) { const r = rfb; rfb = null; r.disconnect(); }
 $("view").innerHTML = `
 <div>
 <button id="b-cap">화면 캡처</button>
@@ -74,6 +77,13 @@ $("view").innerHTML = `
 </div>
 <canvas id="cv" width="960" height="540" tabindex="0"></canvas>
 <h3>정보</h3><pre id="info">—</pre>
+<h3>VNC (실시간 원격 제어)</h3>
+<div>
+<button id="b-vnc">VNC 연결</button>
+<button id="b-vncd">연결 끊기</button>
+<span id="vncst" style="color:#789"></span>
+</div>
+<div id="vncc"></div>
 <h3>설정</h3>
 <div>
 <div>벽지: <input type="file" id="wf" accept="image/jpeg"> <button id="b-wb">적용</button></div>
@@ -102,6 +112,16 @@ $("b-hb").onclick = () => rq("host", { n: $("hn").value });
 $("b-rr").onclick = () => rq("regread", { p: $("rp").value, name: $("rn").value, t: +$("rt").value });
 $("b-rw").onclick = () => rq("regwrite", { p: $("rp").value, name: $("rn").value, t: +$("rt").value, d: $("rv").value });
 $("b-sv").onclick = () => rq("svcs");
+$("b-vnc").onclick = async () => {
+if (rfb || !cur) return;
+rq("vnc");
+const { default: RFB } = await import("./novnc/core/rfb.js");
+$("vncst").textContent = "연결 중…";
+rfb = new RFB(document.getElementById("vncc"), `ws://${location.host}/vnc?sid=${cur.sid}`);
+rfb.addEventListener("connect", () => { $("vncst").textContent = "연결됨"; });
+rfb.addEventListener("disconnect", () => { $("vncst").textContent = "끊김"; rfb = null; });
+};
+$("b-vncd").onclick = () => { if (rfb) rfb.disconnect(); };
 const cv = $("cv");
 const pos = (e) => {
 const r = cv.getBoundingClientRect();
