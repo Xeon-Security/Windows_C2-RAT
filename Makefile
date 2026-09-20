@@ -1,3 +1,5 @@
+SERVER ?= 192.168.204.128
+
 .PHONY: all payload server test clean
 
 all: payload server
@@ -9,7 +11,7 @@ test:
 
 payload:
 	mkdir -p dist
-	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui" -o dist/test.exe ./payload
+	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultServer=$(SERVER)" -o dist/test.exe ./payload
 	upx --best --lzma dist/test.exe
 
 server:
