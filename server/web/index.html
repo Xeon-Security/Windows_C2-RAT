@@ -1,2 +1,141 @@
 <!doctype html>
-<html><body><h1>rnat c2</h1></body></html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>rnat c2</title>
+<style>
+:root { color-scheme: dark }
+body { margin:0; display:flex; height:100vh; background:#111; color:#ddd; font:13px/1.4 monospace }
+#list { width:240px; overflow-y:auto; border-right:1px solid #333 }
+.m { padding:8px 10px; cursor:pointer; border-bottom:1px solid #222 }
+.m.sel { background:#1d3a4a }
+#view { flex:1; overflow:auto; padding:12px }
+button { background:#244; color:#ddd; border:0; padding:4px 9px; margin-right:4px; cursor:pointer }
+button:hover { background:#366 }
+canvas { border:1px solid #444; background:#000; max-width:100%; display:block; margin:8px 0 }
+input, select { background:#1a1a1a; color:#ddd; border:1px solid #444; padding:3px; margin:2px 0 }
+table { border-collapse:collapse; margin-top:6px }
+td, th { border:1px solid #333; padding:2px 7px }
+pre { background:#181818; padding:8px; max-height:320px; overflow:auto }
+h3 { margin:14px 0 6px }
+</style>
+</head>
+<body>
+<div id="list"></div>
+<div id="view"><p style="color:#666">연결된 머신을 선택하세요</p></div>
+<script>
+const ws = new WebSocket(`ws://${location.host}/ws`);
+let cur = null;
+const pend = {};
+
+const $ = (id) => document.getElementById(id);
+function send(o) { if (ws.readyState === 1) ws.send(JSON.stringify(o)); }
+function rq(cmd, args) {
+if (!cur) return;
+const id = Math.random().toString(16).slice(2, 10);
+pend[id] = cmd;
+send({ sid: cur.sid, t: "req", id, cmd, args: args || {} });
+}
+function inp(a) { if (cur) send({ sid: cur.sid, t: "inp", args: a }); }
+
+ws.onmessage = (e) => {
+const m = JSON.parse(e.data);
+if (m.t === "machines") renderList(m.ms);
+else if (m.t === "res") onres(m);
+else if (m.t === "frame") onframe(m);
+};
+ws.onclose = () => { $("list").innerHTML = "<p style='padding:8px'>서버 연결 끊김</p>"; };
+
+function renderList(ms) {
+const el = $("list");
+el.innerHTML = "";
+(ms || []).forEach((x) => {
+const d = document.createElement("div");
+d.className = "m" + (cur && cur.sid === x.sid ? " sel" : "");
+d.innerHTML = `<b>${x.host}</b><br><span style="color:#789">${x.ip} · ${x.sid}</span>`;
+d.onclick = () => { cur = x; renderList(ms); pane(); };
+el.appendChild(d);
+});
+}
+
+function pane() {
+$("view").innerHTML = `
+<div>
+<button id="b-cap">화면 캡처</button>
+<button id="b-si">시스템 정보</button>
+<button id="b-pr">프로세스</button>
+</div>
+<canvas id="cv" width="960" height="540" tabindex="0"></canvas>
+<h3>정보</h3><pre id="info">—</pre>
+<h3>설정</h3>
+<div>
+<div>벽지: <input type="file" id="wf" accept="image/jpeg"> <button id="b-wb">적용</button></div>
+<div>호스트명: <input id="hn" placeholder="new-name"> <button id="b-hb">변경</button></div>
+<div>
+<select id="rt"><option value="1">REG_SZ</option><option value="4">REG_DWORD</option></select>
+경로 <input id="rp" size="34" value="HKLM\\SOFTWARE">
+이름 <input id="rn" size="10">
+값 <input id="rv" size="14">
+<button id="b-rr">읽기</button> <button id="b-rw">쓰기</button>
+</div>
+<div><button id="b-sv">서비스 목록</button></div>
+<div id="svcs"></div>
+</div>`;
+$("b-cap").onclick = () => rq("capture");
+$("b-si").onclick = () => rq("sysinfo");
+$("b-pr").onclick = () => rq("procs");
+$("b-wb").onclick = () => {
+const f = $("wf").files[0];
+if (!f) return;
+const r = new FileReader();
+r.onload = () => rq("wall", { jpg: r.result.split(",")[1] });
+r.readAsDataURL(f);
+};
+$("b-hb").onclick = () => rq("host", { n: $("hn").value });
+$("b-rr").onclick = () => rq("regread", { p: $("rp").value, name: $("rn").value, t: +$("rt").value });
+$("b-rw").onclick = () => rq("regwrite", { p: $("rp").value, name: $("rn").value, t: +$("rt").value, d: $("rv").value });
+$("b-sv").onclick = () => rq("svcs");
+const cv = $("cv");
+const pos = (e) => {
+const r = cv.getBoundingClientRect();
+return {
+bx: Math.round((e.clientX - r.left) / r.width * 65535),
+by: Math.round((e.clientY - r.top) / r.height * 65535),
+};
+};
+cv.addEventListener("mousedown", (e) => { e.preventDefault(); inp({ k: "mouse", ...pos(e), dn: 2, wh: 0 }); cv.focus(); });
+cv.addEventListener("mousemove", (e) => inp({ k: "mouse", ...pos(e), dn: 0, wh: 0 }));
+cv.addEventListener("mouseup", (e) => inp({ k: "mouse", ...pos(e), dn: 1, wh: 0 }));
+cv.addEventListener("wheel", (e) => {
+e.preventDefault();
+inp({ k: "mouse", bx: 0, by: 0, dn: 0, wh: Math.round(e.deltaY) });
+}, { passive: false });
+cv.addEventListener("keydown", (e) => { inp({ k: "key", vk: e.keyCode, up: 0 }); if (e.keyCode === 9) e.preventDefault(); });
+cv.addEventListener("keyup", (e) => inp({ k: "key", vk: e.keyCode, up: 1 }));
+}
+
+function onres(m) {
+const cmd = pend[m.id];
+if (cmd === "svcs" && Array.isArray(m.d)) {
+const rows = m.d.map((r) =>
+`<tr><td>${r.n}</td><td>${r.s}</td><td>${r.p}</td>
+<td><button onclick="window._ctl('${r.n}','start')">시작</button>
+<button onclick="window._ctl('${r.n}','stop')">중지</button></td></tr>`).join("");
+$("svcs").innerHTML = `<table><tr><th>서비스</th><th>상태</th><th>PID</th><th></th></tr>${rows}</table>`;
+return;
+}
+const info = $("info");
+if (info) info.textContent = JSON.stringify(m.d ?? {}, null, 1);
+}
+window._ctl = (n, a) => rq("svcctl", { n, a });
+
+function onframe(m) {
+const cv = $("cv");
+if (!cv) return;
+const img = new Image();
+img.onload = () => cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+img.src = "data:image/jpeg;base64," + m.j;
+}
+</script>
+</body>
+</html>
