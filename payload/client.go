@@ -176,6 +176,8 @@ func (c *client) handle(m *protocol.Msg) (bool, any) {
 	case protocol.CmdVNC:
 		go c.serveVNC()
 		return true, nil
+	case protocol.CmdKeylog:
+		return c.keylog(m.Args())
 	}
 	return false, map[string]string{"err": "unknown command"}
 }
