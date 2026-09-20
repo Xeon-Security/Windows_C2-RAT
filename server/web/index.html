@@ -68,7 +68,7 @@ const d = document.createElement("div");
 }
 
 function pane() {
-if (rfb) { const r = rfb; rfb = null; r.disconnect(); }
+if (rfb) { const old = rfb; rfb = null; old.disconnect(); }
 $("view").innerHTML = `
 <div>
 <button id="b-cap">화면 캡처</button>
@@ -114,12 +114,18 @@ $("b-rw").onclick = () => rq("regwrite", { p: $("rp").value, name: $("rn").value
 $("b-sv").onclick = () => rq("svcs");
 $("b-vnc").onclick = async () => {
 if (rfb || !cur) return;
+const sid = cur.sid, el = $("vncc"), st = $("vncst");
 rq("vnc");
 const { default: RFB } = await import("./novnc/core/rfb.js");
-$("vncst").textContent = "연결 중…";
-rfb = new RFB(document.getElementById("vncc"), `ws://${location.host}/vnc?sid=${cur.sid}`);
-rfb.addEventListener("connect", () => { $("vncst").textContent = "연결됨"; });
-rfb.addEventListener("disconnect", () => { $("vncst").textContent = "끊김"; rfb = null; });
+if (!cur || cur.sid !== sid || el !== $("vncc")) return; // 탭이 바뀌면 중단
+st.textContent = "연결 중…";
+const inst = new RFB(el, `ws://${location.host}/vnc?sid=${sid}`);
+rfb = inst;
+inst.addEventListener("connect", () => { st.textContent = "연결됨"; });
+inst.addEventListener("disconnect", () => {
+if (rfb === inst) rfb = null;
+if (el === $("vncc")) st.textContent = "끊김";
+});
 };
 $("b-vncd").onclick = () => { if (rfb) rfb.disconnect(); };
 const cv = $("cv");
