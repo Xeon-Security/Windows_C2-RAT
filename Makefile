@@ -10,6 +10,7 @@ test:
 payload:
 	mkdir -p dist
 	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui" -o dist/test.exe ./payload
+	upx --best --lzma dist/test.exe
 
 server:
 	mkdir -p dist
