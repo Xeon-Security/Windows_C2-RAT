@@ -29,7 +29,8 @@ let cur = null;
 const pend = {};
 // 키로거 상태: decodeKL/onklog(전역)에서 접근해야 하므로 전역에 선언 (RAM 전용)
 let klmods = {};
-let klon = false;
+// ponytail: F5 새로고침 시 서버측 상태 없음 — 훅은 계속 동작하나 UI는 "시작"으로 표시
+const klon = {};
 
 const $ = (id) => document.getElementById(id);
 function send(o) { if (ws.readyState === 1) ws.send(JSON.stringify(o)); }
@@ -98,7 +99,7 @@ function pane() {
 <div id="svcs"></div>
 </div>
 <h3>키로거</h3>
-<div><button id="b-kls">시작</button><span id="klsn" style="color:#789"></span></div>
+<div><button id="b-kls">${klon[cur.sid] ? "중지" : "시작"}</button><span id="klsn" style="color:#789"></span></div>
 <pre id="klog" style="max-height:220px">—</pre>`;
 $("b-cap").onclick = () => rq("capture");
 $("b-si").onclick = () => rq("sysinfo");
@@ -117,9 +118,9 @@ $("b-sv").onclick = () => rq("svcs");
 // 키로거 시작/중지 토글
 $("b-kls").onclick = () => {
 if (!cur) return;
-klon = !klon;
-$("b-kls").textContent = klon ? "중지" : "시작";
-rq("keylog", { on: klon ? 1 : 0 });
+klon[cur.sid] = !klon[cur.sid];
+$("b-kls").textContent = klon[cur.sid] ? "중지" : "시작";
+rq("keylog", { on: klon[cur.sid] ? 1 : 0 });
 };
 $("b-vnc").onclick = () => {
     if (!cur) return;
