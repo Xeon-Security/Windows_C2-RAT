@@ -95,3 +95,18 @@ func TestDefragTimeout(t *testing.T) {
 		t.Fatal("timeout should reset")
 	}
 }
+
+func TestDefragResetsOnStrayFrag0(t *testing.T) {
+	d := NewDefrag()
+	// 1조각(Idx 0) 유실 가정: Idx 1만 도착 → 부분 버퍼 잔존
+	if _, ok := d.Feed(TunHdr{Sid: 4, Idx: 1, Tot: 2}, []byte{2}); ok {
+		t.Fatal("partial must not complete")
+	}
+	// 다음 메시지의 Idx 0 도착 → 이전 잔여 버퍼 폐기 후 새 메시지로 조립
+	if _, ok := d.Feed(TunHdr{Sid: 4, Idx: 0, Tot: 2}, []byte{1}); ok {
+		t.Fatal("frag0 must not complete alone")
+	}
+	if out, ok := d.Feed(TunHdr{Sid: 4, Idx: 1, Tot: 2}, []byte{3}); !ok || !bytes.Equal(out, []byte{1, 3}) {
+		t.Fatalf("self-heal failed: ok=%v out=%v", ok, out)
+	}
+}

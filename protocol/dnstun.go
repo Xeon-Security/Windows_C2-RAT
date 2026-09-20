@@ -203,6 +203,12 @@ func (d *Defrag) Feed(h TunHdr, frag []byte) ([]byte, bool) {
 		return nil, false
 	}
 	f := d.p[h.Sid]
+	// 새 메시지의 Idx=0 도착 + part[0] 미수신 = 이전 버퍼는 frag0 유실 잔여 → 자가 리셋
+	// (조각 유실 후 잔여 버퍼가 남으면 이후 모든 다조각 메시지가 혼합 조립으로 영구 파손됨)
+	if f != nil && h.Idx == 0 && f.part[0] == nil {
+		delete(d.p, h.Sid)
+		f = nil
+	}
 	if f == nil {
 		f = &fragBuf{tot: int(h.Tot), part: make([][]byte, int(h.Tot))}
 		d.p[h.Sid] = f
