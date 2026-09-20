@@ -15,7 +15,7 @@ import (
 	"rhkwp/protocol"
 )
 
-//go:embed web/index.html web/vnc.html web/novnc
+//go:embed web/index.html web/novnc
 var webFS embed.FS
 
 type uiMsg struct {
@@ -39,7 +39,6 @@ func (s *server) serveHTTP(port int) {
 			_, _ = w.Write(b)
 		}
 	}
-	mux.HandleFunc("/vnc.html", page("web/vnc.html")) // 새 탭 독립 뷰어
 	mux.HandleFunc("/", page("web/index.html"))
 	if sub, err := fs.Sub(webFS, "web/novnc"); err == nil {
 		mux.Handle("/novnc/", http.StripPrefix("/novnc/", http.FileServer(http.FS(sub))))

@@ -76,8 +76,8 @@ function pane() {
 <h3>정보</h3><pre id="info">—</pre>
 <h3>VNC (실시간 원격 제어)</h3>
     <div>
-      <button id="b-vnc">새 에서 VNC 열기</button>
-      <span style="color:#789">대상에 RFB 스트림을 열고 브라우저 새 탭으로 연결합니다</span>
+      <button id="b-vnc">새 탭에서 VNC 열기 (noVNC 기본 UI)</button>
+      <span style="color:#789">noVNC 기본 UI가 새 탭에 열립니다 (자동 연결·화면 맞춤)</span>
     </div>
     <h3>설정</h3>
 <div>
@@ -109,7 +109,9 @@ $("b-rw").onclick = () => rq("regwrite", { p: $("rp").value, name: $("rn").value
 $("b-sv").onclick = () => rq("svcs");
 $("b-vnc").onclick = () => {
     if (!cur) return;
-    window.open(`/vnc.html?sid=${cur.sid}`, "_blank"); // 브리지가 payload RFB 스트림을 열어줌
+    // noVNC 기본 UI: path=/vnc?sid=XXXX 로 브리지에 접속(서버가 payload RFB 스트림을 열어줌)
+    const p = encodeURIComponent(`/vnc?sid=${cur.sid}`);
+    window.open(`/novnc/vnc.html?path=${p}&autoconnect=1&resize=scale&reconnect=1`, "_blank");
   };
 const cv = $("cv");
 const pos = (e) => {

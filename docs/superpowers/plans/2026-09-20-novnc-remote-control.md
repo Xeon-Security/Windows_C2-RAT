@@ -502,3 +502,13 @@ git commit -m "feat(web): vendor noVNC 1.7.0 and add live VNC tab"
 - `server/http.go` — `web/vnc.html` embed + `/vnc.html` 라우트(페이지 서밍 헬퍼로 index와 통합).
 - `server/web/index.html` — 인페이지 RFB 임베드/상태/끊기 버튼 제거, "새 탭에서 VNC 열기"(`window.open('/vnc.html?sid=')`)로 대체.
 - UI의 `rq("vnc")` 제거: `/vnc` WS 접속 시 서버 브리지가 payload에 `CmdVNC`를 보내므로 불필요(중복 스트림 요청도 함께 제거됨).
+
+## 변경(사용자 요청): noVNC 기본 UI 사용
+
+- npm 패키지에는 `app/`이 없어 GitHub 릴리스(v1.7.0) tarball로 교체 번들링:
+  `server/web/novnc/` = `app/ core/ vendor/ vnc.html vnc_lite.html defaults.json mandatory.json package.json LICENSE.txt AUTHORS` (129 파일, ~1.3MB).
+  런타임에 필요 없는 `po/ docs/ tests/ utils/ snap/`는 제외(번역은 `app/locale/*.json`로 동작).
+- 커스텀 `server/web/vnc.html` + `/vnc.html` 라우트 제거(삭제).
+- 운영자 UI의 VNC 버튼은 noVNC 기본 UI를 새 탭으로 엽니다:
+  `/novnc/vnc.html?autoconnect=1&resize=scale&reconnect=1&path=%2Fvnc%3Fsid%3D<sid>`
+  (`path`는 상대 URL로 해석되므로 앞에 `/`를 붙여 `/vnc?sid=`로 지정; 서버 브리지가 payload RFB 스트림을 열어줌)
