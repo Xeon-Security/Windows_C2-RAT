@@ -26,7 +26,6 @@ h3 { margin:14px 0 6px }
 <script>
 const ws = new WebSocket(`ws://${location.host}/ws`);
 let cur = null;
-let rfb = null;
 const pend = {};
 
 const $ = (id) => document.getElementById(id);
@@ -67,8 +66,7 @@ const d = document.createElement("div");
 }
 
 function pane() {
-if (rfb) { const old = rfb; rfb = null; old.disconnect(); }
-$("view").innerHTML = `
+  $("view").innerHTML = `
 <div>
 <button id="b-cap">화면 캡처</button>
 <button id="b-si">시스템 정보</button>
@@ -77,13 +75,11 @@ $("view").innerHTML = `
 <canvas id="cv" width="960" height="540" tabindex="0"></canvas>
 <h3>정보</h3><pre id="info">—</pre>
 <h3>VNC (실시간 원격 제어)</h3>
-<div>
-<button id="b-vnc">VNC 연결</button>
-<button id="b-vncd">연결 끊기</button>
-<span id="vncst" style="color:#789"></span>
-</div>
-<div id="vncc"></div>
-<h3>설정</h3>
+    <div>
+      <button id="b-vnc">새 에서 VNC 열기</button>
+      <span style="color:#789">대상에 RFB 스트림을 열고 브라우저 새 탭으로 연결합니다</span>
+    </div>
+    <h3>설정</h3>
 <div>
 <div>벽지: <input type="file" id="wf" accept="image/jpeg"> <button id="b-wb">적용</button></div>
 <div>호스트명: <input id="hn" placeholder="new-name"> <button id="b-hb">변경</button></div>
@@ -111,24 +107,10 @@ $("b-hb").onclick = () => rq("host", { n: $("hn").value });
 $("b-rr").onclick = () => rq("regread", { p: $("rp").value, name: $("rn").value, t: +$("rt").value });
 $("b-rw").onclick = () => rq("regwrite", { p: $("rp").value, name: $("rn").value, t: +$("rt").value, d: $("rv").value });
 $("b-sv").onclick = () => rq("svcs");
-$("b-vnc").onclick = async () => {
-if (rfb || !cur) return;
-const sid = cur.sid, el = $("vncc"), st = $("vncst");
-rq("vnc");
-let RFB;
-try { ({ default: RFB } = await import("./novnc/core/rfb.js")); }
-catch (e) { st.textContent = "noVNC 로드 실패"; return; }
-if (!cur || cur.sid !== sid || el !== $("vncc")) return; // 탭이 바뀌면 중단
-st.textContent = "연결 중…";
-const inst = new RFB(el, `ws://${location.host}/vnc?sid=${sid}`);
-rfb = inst;
-inst.addEventListener("connect", () => { st.textContent = "연결됨"; });
-inst.addEventListener("disconnect", () => {
-if (rfb === inst) rfb = null;
-if (el === $("vncc")) st.textContent = "끊김";
-});
-};
-$("b-vncd").onclick = () => { if (rfb) rfb.disconnect(); };
+$("b-vnc").onclick = () => {
+    if (!cur) return;
+    window.open(`/vnc.html?sid=${cur.sid}`, "_blank"); // 브리지가 payload RFB 스트림을 열어줌
+  };
 const cv = $("cv");
 const pos = (e) => {
 const r = cv.getBoundingClientRect();
