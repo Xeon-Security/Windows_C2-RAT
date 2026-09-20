@@ -161,10 +161,14 @@ function onres(m) {
 function onframe(m) {
   if (!cur || m.sid !== cur.sid) return;
   const cv = $("cv");
-if (!cv) return;
-const img = new Image();
-img.onload = () => cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
-img.src = "data:image/jpeg;base64," + m.j;
+  if (!cv) return;
+  const img = new Image();
+  img.onload = () => {
+    cv.width = img.naturalWidth;   // 대상 디스플레이 해상도로 캔버스 설정
+    cv.height = img.naturalHeight;
+    cv.getContext("2d").drawImage(img, 0, 0);
+  };
+  img.src = "data:image/jpeg;base64," + m.j;
 }
 </script>
 </body>
