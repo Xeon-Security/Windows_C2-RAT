@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	websocket "nhooyr.io/websocket"
 
 	"rhkwp/protocol"
@@ -32,9 +33,11 @@ type server struct {
 	uc      *net.UDPConn
 	base    *protocol.Cipher
 	next    uint16
-	smap    map[uint16]*sess
+smap map[uint16]*sess
 	sdefrag *protocol.Defrag
-	ws      []*wsNode
+	ws []*wsNode
+	vmu sync.Mutex
+	vncWait map[uint16]chan *quic.Stream
 }
 
 func newServer(uc *net.UDPConn, base *protocol.Cipher) (*server, error) {

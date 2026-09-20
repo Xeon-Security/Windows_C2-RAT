@@ -37,6 +37,7 @@ func (s *server) serveHTTP(port int) {
 		_, _ = w.Write(b)
 	})
 	mux.HandleFunc("/ws", s.handleWS)
+	mux.HandleFunc("/vnc", s.handleVNCWS)
 	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", port), mux))
 }
 

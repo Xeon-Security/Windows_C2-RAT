@@ -58,16 +58,35 @@ func handleQUIC(s *server, conn *quic.Conn) {
 	if err != nil {
 		return
 	}
-	defer st.Close()
-	var hdr [6]byte // [sid u16][len u32]
-	if _, err := io.ReadFull(st, hdr[:]); err != nil {
+	handoff := false
+	defer func() {
+		if !handoff {
+			_ = st.Close()
+		}
+	}()
+	sid, kind, err := streamKind(st)
+	if err != nil {
 		return
 	}
-	ss := s.sess(binary.BigEndian.Uint16(hdr[0:2]))
+	ss := s.sess(sid)
 	if ss == nil {
 		return
 	}
-	n := binary.BigEndian.Uint32(hdr[2:6])
+	switch kind {
+	case 0:
+	case 1:
+		if s.attachVNC(sid, st) {
+			handoff = true
+		}
+		return
+	default:
+		return
+	}
+	var ln [4]byte
+	if _, err := io.ReadFull(st, ln[:]); err != nil {
+		return
+	}
+	n := binary.BigEndian.Uint32(ln[:])
 	if n == 0 || n > 8<<20 {
 		return
 	}
@@ -82,4 +101,13 @@ func handleQUIC(s *server, conn *quic.Conn) {
 	for _, w := range s.wsl() {
 		w.send(&wsOut{T: "frame", SID: sidHex(ss.sid), J: base64.StdEncoding.EncodeToString(jpg)})
 	}
+}
+
+// streamKind: 스트림 선두 [sid u16 BE][kind u8] 파싱
+func streamKind(r io.Reader) (uint16, byte, error) {
+	var h [3]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return 0, 0, err
+	}
+	return binary.BigEndian.Uint16(h[0:2]), h[2], nil
 }
