@@ -76,7 +76,7 @@ func grab() ([]byte, error) {
 	selectObj.Call(mdc, old)
 	deleteObj.Call(dib)
 	deleteDC.Call(mdc)
-	releaseDC.Call(hdc, 0)
+	releaseDC.Call(0, hdc)
 	img := &image.RGBA{Pix: rgba, Stride: W * 4, Rect: image.Rect(0, 0, W, H)}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
