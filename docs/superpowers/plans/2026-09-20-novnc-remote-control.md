@@ -486,3 +486,12 @@ git commit -m "feat(web): vendor noVNC 1.7.0 and add live VNC tab"
 - 스펙·플랜(이 문서)과 기존 플랜의 편차 목록에 noVNC 항목 추가
 - E2E 체크리스트에 "VNC 탭: 실시간 화면 + 마우스/키보드 동작" 추가
 - 전체 `go test -count=1 ./...` + 최종 브랜치 리뷰(서브에이전트)
+
+---
+
+## 실행 완료 메모
+
+- Task 1 브리프 수정(승인): 핸드셰이크 테스트의 픽셀포맷 오프셋(si[6]/si[7]) — 원문은 si[3](height 상위 바이트)를 검사해 통과 불가였음.
+- Task 2 구현자 수정(승인): 8초 타임아웃 경로의 늦은 스트림 드레인(누수 방지).
+- Task 3 리뷰 Minor 수리: 비동기 import 경합/머신 전환 시 상태 표시 가드.
+- 알려진 제약: payload/rsrc_windows_amd64.syso(requireAdministrator 매니페스트) 때문에 비관리자 셸에서 go test ./payload가 실행되지 않음(740). 관리자 셸에서 실행하거나 테스트 동안 .syso를 잠시 길 것. kali의 make test는 payload 테스트를 실행하지 않으므로 영향 없음.
