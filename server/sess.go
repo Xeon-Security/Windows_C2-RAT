@@ -97,8 +97,11 @@ func (s *server) loop() error {
 		if err := m.Decode(dec); err != nil {
 			continue
 		}
-		if m.T == protocol.TRes {
+		switch m.T {
+		case protocol.TRes:
 			s.broadcast(m)
+		case protocol.TEvt:
+			s.pushEvt(m)
 		}
 	}
 }
@@ -253,5 +256,11 @@ func (s *server) pushMachines() {
 func (s *server) broadcast(m *protocol.Msg) {
 	for _, w := range s.wsl() {
 		w.send(&wsOut{T: "res", SID: m.SID, ID: m.ID, OK: m.OK, D: m.D})
+	}
+}
+
+func (s *server) pushEvt(m *protocol.Msg) {
+	for _, w := range s.wsl() {
+		w.send(&wsOut{T: "klog", SID: m.SID, D: m.A}) // evt의 A(이벤트 배치)를 UI d로 전달
 	}
 }

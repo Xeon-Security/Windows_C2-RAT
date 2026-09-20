@@ -7,7 +7,8 @@ const (
 	TSKey = "skey"
 	TReq  = "req"
 	TRes  = "res"
-	TInp  = "inp"
+	TInp = "inp"
+	TEvt = "evt" // payload → 서버 일방 push(키로거 이벤트)
 )
 
 const (
@@ -20,7 +21,8 @@ const (
 	CmdRegWrite = "regwrite"
 	CmdSvcs = "svcs"
 	CmdSvcCtl = "svcctl"
-	CmdVNC = "vnc"
+	CmdVNC    = "vnc"
+	CmdKeylog = "keylog"
 )
 
 // req 의 A 필드 형태: {"cmd":"...","args":{...}}
