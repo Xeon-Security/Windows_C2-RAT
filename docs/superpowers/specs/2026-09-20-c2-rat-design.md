@@ -13,12 +13,10 @@ win10에서 `test.exe` 실행 → kali의 서버에 자동 접속. 입력·설�
 | `payload/` | 클라이언트, `GOOS=windows GOARCH=amd64` 정적 단일 exe (`test.exe`) |
 | `server/` | kali C2 서버, UDP + HTTP |
 | `web/` | 서버에 `go:embed` — 단일 HTML + 바닐라 JS, 프레임워크 없음 |
-| `sign_keys/` | 서명용 `jaja.pfx` (비밀번호는 `password.txt`) |
-| `Makefile` | 두 빌드 + 서명 |
+| `Makefile` | 두 빌드 |
 
 의존성: `golang.org/x/sys`(windows syscall), `golang.org/x/crypto`(AES-GCM), `github.com/quic-go/quic-go`(HTTP/3 위장).
 
-서명: `osslsigncode`(또는 signtool)로 `sign_keys/jaja.pfx` 사용.
 
 ## 프로토콜
 
@@ -61,4 +59,4 @@ win10에서 `test.exe` 실행 → kali의 서버에 자동 접속. 입력·설�
 ## 검증
 
 1. kali: raw DNS/QUIC 패킷으로 페이크 클라이언트 스모크(부트스트랩→명령 1종).
-2. win10 VM: `test.exe` 실행 → UI에서 4탭 전 기능 동작 확인, 서명 검증(`signtool verify`).
+2. win10 VM: `test.exe` 실행 → UI에서 4탭 전 기능 동작 확인.

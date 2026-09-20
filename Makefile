@@ -1,4 +1,4 @@
-.PHONY: all payload server sign test clean
+.PHONY: all payload server test clean
 
 all: payload server
 
@@ -14,11 +14,6 @@ payload:
 server:
 	mkdir -p dist
 	GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/c2server ./server
-
-sign: payload
-	osslsigncode sign -pkcs12 sign_keys/jaja.pfx -readpass sign_keys/password.txt -h sha256 \
-	  -in dist/test.exe -out dist/test.exe.tmp
-	mv -f dist/test.exe.tmp dist/test.exe
 
 clean:
 	rm -rf dist
