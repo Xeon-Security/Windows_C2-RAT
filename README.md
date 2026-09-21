@@ -65,7 +65,17 @@ make server
 
 `payload` 빌드는 `garble`로 난독화한 뒤 `upx`로 압축합니다. 순서는 난독화 → 압축이며, `garble`의 `-literals`는 `-ldflags -X`로 주입한 문자열을 난독화하지 않아 C2 주소가 평문으로 남으므로 `SERVER` 값은 base64로 인코딩해 주입하고 payload가 실행 시 디코딩합니다.
 
-`garble`이 설치되어 있지 않으면 개별 Go 명령으로 난독화와 압축 단계를 제외해 빌드할 수 있습니다.
+`garble`이 설치되어 있지 않으면 개별 Go 명령으로 난독화와 압축 단계를 제외해 빌드할 수 있습니다. `make`는 `garble`이나 `upx`가 없으면 설치 안내를 출력하고 중단하며, 다음처럼 해당 단계만 건너뛸 수 있습니다.
+
+```bash
+# 난독화 없이 빌드
+make GARBLE=go GARBLE_FLAGS= payload
+
+# 압축 없이 빌드
+make payload UPX=
+```
+
+개별 Go 명령으로 직접 빌드하려면 다음과 같습니다.
 
 ```bash
 mkdir -p dist
