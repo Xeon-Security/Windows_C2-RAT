@@ -16,10 +16,8 @@ import (
 )
 
 func TestVNCWaiterExclusive(t *testing.T) {
-	uc, _ := net.ListenUDP("udp4", nil)
-	defer uc.Close()
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
+	s, _ := newServer(base)
 	ch, ok := s.vncRegister(3)
 	if !ok {
 		t.Fatal("first register")
@@ -62,18 +60,8 @@ func TestBridgeEcho(t *testing.T) {
 }
 
 func TestHandleVNCLifecycle(t *testing.T) {
-	uc, err := net.ListenUDP("udp4", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uc.Close()
-	base, _ := protocol.BaseKey()
-	s, err := newServer(uc, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	go s.loop()
-	_, _, sid := fakeClient(t, s, uc)
+	s, pc := newTestServer(t)
+	_, sid, _, _ := fakeH3(t, s, pc)
 	ts := httptest.NewServer(http.HandlerFunc(s.handleVNCWS))
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/?sid=" + sidHex(sid)

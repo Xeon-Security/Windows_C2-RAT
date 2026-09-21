@@ -28,7 +28,7 @@ func newTestServer(t *testing.T) (*server, net.PacketConn) {
 		t.Fatal(err)
 	}
 	base, _ := protocol.BaseKey()
-	s, err := newServer(uc, base)
+	s, err := newServer(base)
 	if err != nil {
 		t.Fatal(err)
 	}

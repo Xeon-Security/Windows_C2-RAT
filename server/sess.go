@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	mrand "math/rand"
 	"net"
 	"sync"
 	"time"
@@ -26,8 +25,6 @@ type sess struct {
 	remote string    // 스펙 §8.4: 원격 주소 문자열 (HTTP/3 경로 기준)
 	tok    string    // Bearer 토큰 (ram 전용, byToken 인덱스로 조회)
 	ctl    *h3Writer // 제어 스트림 (미접속이면 nil)
-	addr   net.Addr
-	defrag *protocol.Defrag
 	at     time.Time
 }
 
@@ -60,27 +57,23 @@ func (h *h3Writer) close() {
 
 type server struct {
 	mu      sync.Mutex
-	uc      *net.UDPConn
 	base    *protocol.Cipher
 	next    uint16
 	smap    map[uint16]*sess
 	tokmap  map[string]uint16 // 토큰 → sid (ram 전용, 세션 만료 시 함께 정리)
 	mask    protocol.Mask
-	sdefrag *protocol.Defrag
 	ws      []*wsNode
 	vmu     sync.Mutex
 	vncWait map[uint16]chan io.ReadWriteCloser
 }
 
-func newServer(uc *net.UDPConn, base *protocol.Cipher) (*server, error) {
+func newServer(base *protocol.Cipher) (*server, error) {
 	return &server{
-		uc:      uc,
-		base:    base,
-		next:    1,
-		smap:    map[uint16]*sess{},
-		tokmap:  map[string]uint16{},
-		mask:    protocol.DefaultMask(),
-		sdefrag: protocol.NewDefrag(),
+		base:   base,
+		next:   1,
+		smap:   map[uint16]*sess{},
+		tokmap: map[string]uint16{},
+		mask:   protocol.DefaultMask(),
 	}, nil
 }
 
@@ -94,7 +87,7 @@ func newToken() (string, error) {
 }
 
 // clearTokenLocked: 토큰 인덱스에서 세션의 현재 토큰을 제거하고 ss.tok을 비운다 (s.mu 선점 필수).
-// 재등록 경로(addSess·bootstrap)가 공유 — 재등록 전 발급된 토큰을 즉시 폐기한다.
+// 재등록 경로(addSess)가 사용 — 재등록 전 발급된 토큰을 즉시 폐기한다.
 func (s *server) clearTokenLocked(ss *sess) {
 	if ss.tok != "" {
 		delete(s.tokmap, ss.tok)
@@ -184,8 +177,6 @@ func (s *server) touch(ss *sess) {
 	s.mu.Unlock()
 }
 
-func txid() uint16 { return uint16(mrand.Int()) }
-
 func sidHex(sid uint16) string { return fmt.Sprintf("%04x", sid) }
 
 func (s *server) sess(sid uint16) *sess {
@@ -194,176 +185,19 @@ func (s *server) sess(sid uint16) *sess {
 	return s.smap[sid]
 }
 
-func (s *server) loop() error {
-	pkt := make([]byte, 4096)
-	for {
-		n, addr, err := s.uc.ReadFromUDP(pkt)
-		if err != nil {
-			return err
-		}
-		h, frag, err := protocol.FragParse(pkt[:n])
-		if err != nil {
-			continue // 우리 터널이 아닌 일반 DNS
-		}
-		if h.Sid == 0 {
-			if err := s.bootstrap(addr, h, frag); err != nil {
-				log.Printf("bootstrap: %v", err)
-			}
-			continue
-		}
-		ss := s.sess(h.Sid)
-		if ss == nil {
-			continue
-		}
-		raw, ok := ss.defrag.Feed(h, frag)
-		if !ok {
-			continue
-		}
-		s.mu.Lock()
-		ss.at = time.Now()
-		ss.addr = addr
-		s.mu.Unlock()
-		dec, err := ss.cipher.Open(raw)
-		if err != nil {
-			continue
-		}
-		m := &protocol.Msg{}
-		if err := m.Decode(dec); err != nil {
-			continue
-		}
-		switch m.T {
-		case protocol.TRes:
-			s.broadcast(m)
-		case protocol.TEvt:
-			s.pushEvt(m)
-		case protocol.TBeat:
-			_ = s.toClient(ss.sid, &protocol.Msg{T: protocol.TBeat, SID: m.SID})
-		}
-	}
-}
-
-func (s *server) bootstrap(addr *net.UDPAddr, h protocol.TunHdr, frag []byte) error {
-	raw, ok := s.sdefrag.Feed(h, frag)
-	if !ok {
-		return nil
-	}
-	dec, err := s.base.Open(raw)
-	if err != nil {
-		return fmt.Errorf("base open: %w", err)
-	}
-	m := &protocol.Msg{}
-	if err := m.Decode(dec); err != nil {
-		return err
-	}
-	if m.T != protocol.TReg {
-		return fmt.Errorf("want reg, got %q", m.T)
-	}
-	key := make([]byte, 32)
-	if _, err := crand.Read(key); err != nil {
-		return err
-	}
-	ciph, err := protocol.NewCipher(key)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	var sid uint16
-	reused := false
-	for _, ss := range s.smap {
-		if ss.host == m.Host && ss.addr.String() == addr.String() {
-			sid = ss.sid
-			s.clearTokenLocked(ss) // H3로 발급된 토큰을 DNS 재등록 시 폐기
-			ss.key = key
-			ss.cipher = ciph
-			ss.addr = addr
-			ss.at = time.Now()
-			ss.defrag = protocol.NewDefrag()
-			reused = true
-			break
-		}
-	}
-	if !reused {
-		for {
-			sid = s.next
-			s.next++
-			if s.next == 0 {
-				s.next = 1 // 0은 부트스트랩 예약
-			}
-			if sid != 0 {
-				break
-			}
-		}
-		s.smap[sid] = &sess{sid: sid, key: key, cipher: ciph, host: m.Host, addr: addr, defrag: protocol.NewDefrag(), at: time.Now()}
-	}
-	s.mu.Unlock()
-	if reused {
-		log.Printf("re-register %q (%s)", m.Host, sidHex(sid))
-	} else {
-		log.Printf("new machine %q (%s)", m.Host, sidHex(sid))
-	}
-	s.pushMachines()
-	sk := &protocol.Msg{T: protocol.TSKey, SID: sidHex(sid), K: base64.StdEncoding.EncodeToString(key)}
-	plain, err := sk.Encode()
-	if err != nil {
-		return err
-	}
-	ct, err := s.base.Seal(plain)
-	if err != nil {
-		return err
-	}
-	for _, o := range protocol.FragOffsets(len(ct)) {
-		hh := protocol.TunHdr{Idx: o.Idx, Tot: o.Tot}
-		if _, err := s.uc.WriteToUDP(protocol.FragBuild(txid(), true, hh, ct[o.Start:o.Start+o.Len]), addr); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// toClient: 제어 스트림이 있으면 스트림으로, 없으면 기존 UDP 경로로 보낸다 (Task 9에서 UDP 폴백 제거).
+// toClient: 제어 스트림(h3Writer)으로 메시지를 보낸다. 스트림 전용(HTTP/3) — 제어 스트림이 없으면 오류.
 func (s *server) toClient(sid uint16, m *protocol.Msg) error {
 	s.mu.Lock()
 	ss := s.smap[sid]
 	var ctl *h3Writer
-	var ciph *protocol.Cipher
-	var addr *net.UDPAddr
 	if ss != nil {
 		ctl = ss.ctl
-		ciph = ss.cipher
-		addr, _ = ss.addr.(*net.UDPAddr)
 	}
 	s.mu.Unlock()
-	if ss == nil {
+	if ss == nil || ctl == nil {
 		return fmt.Errorf("no session %s", sidHex(sid))
 	}
-	if ctl != nil {
-		return ctl.send(m)
-	}
-	if addr == nil {
-		return fmt.Errorf("no session %s", sidHex(sid))
-	}
-	plain, err := m.Encode()
-	if err != nil {
-		return err
-	}
-	ct, err := ciph.Seal(plain)
-	if err != nil {
-		return err
-	}
-	for _, o := range protocol.FragOffsets(len(ct)) {
-		hh := protocol.TunHdr{Sid: sid, Idx: o.Idx, Tot: o.Tot}
-		if _, err := s.uc.WriteToUDP(protocol.FragBuild(txid(), true, hh, ct[o.Start:o.Start+o.Len]), addr); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func addrIP(a net.Addr) string {
-	if ua, ok := a.(*net.UDPAddr); ok {
-		return ua.IP.String()
-	}
-	return ""
+	return ctl.send(m)
 }
 
 func (s *server) machines() []map[string]string {
@@ -371,9 +205,18 @@ func (s *server) machines() []map[string]string {
 	defer s.mu.Unlock()
 	out := []map[string]string{}
 	for _, ss := range s.smap {
-		out = append(out, map[string]string{"sid": sidHex(ss.sid), "host": ss.host, "ip": addrIP(ss.addr)})
+		out = append(out, map[string]string{"sid": sidHex(ss.sid), "host": ss.host, "ip": ipFromRemote(ss.remote)})
 	}
 	return out
+}
+
+// ipFromRemote: "host:port" 원격 주소 문자열에서 IP 부분을 추출한다 (스펙 §8.4 기준).
+func ipFromRemote(remote string) string {
+	host, _, err := net.SplitHostPort(remote)
+	if err != nil {
+		return remote
+	}
+	return host
 }
 
 // sessionIdleTO: 하트비트(25s) 3회 유실 + 여유. 초과 시 고스트 세션 정리.

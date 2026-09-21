@@ -101,10 +101,8 @@ func TestHeartbeatAck(t *testing.T) {
 
 // 유휴 세션 만료 (스토어 레벨, HTTP/3 트래픽 불필요)
 func TestExpireIdle(t *testing.T) {
-	uc, _ := net.ListenUDP("udp4", nil)
-	defer uc.Close()
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
+	s, _ := newServer(base)
 	ss, err := s.addSess("FAKE", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +132,7 @@ func TestRegisterRetryUntilServerReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	base, _ := protocol.BaseKey()
-	s, err := newServer(uc, base)
+	s, err := newServer(base)
 	if err != nil {
 		t.Fatal(err)
 	}

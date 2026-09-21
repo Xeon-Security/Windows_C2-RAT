@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"net"
+	"context"
 	"testing"
 	"time"
 
@@ -10,13 +10,8 @@ import (
 )
 
 func TestByTokenRoundTrip(t *testing.T) {
-	uc, err := net.ListenUDP("udp4", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uc.Close()
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
+	s, _ := newServer(base)
 
 	ss, err := s.addSess("HOST-A", "192.0.2.1:55555")
 	if err != nil {
@@ -42,13 +37,8 @@ func TestByTokenRoundTrip(t *testing.T) {
 }
 
 func TestAddSessReuse(t *testing.T) {
-	uc, err := net.ListenUDP("udp4", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uc.Close()
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
+	s, _ := newServer(base)
 
 	ss1, err := s.addSess("HOST", "192.0.2.1:55555")
 	if err != nil {
@@ -87,13 +77,8 @@ func TestAddSessReuse(t *testing.T) {
 }
 
 func TestAttachDetachCtl(t *testing.T) {
-	uc, err := net.ListenUDP("udp4", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uc.Close()
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
+	s, _ := newServer(base)
 	ss, err := s.addSess("HOST", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
@@ -142,55 +127,66 @@ func TestH3WriterSendAfterClose(t *testing.T) {
 	}
 }
 
-func TestBootstrapReregisterRevokesToken(t *testing.T) {
-	uc, err := net.ListenUDP("udp4", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uc.Close()
+// TestReregisterRevokesToken over HTTP/3: 같은 연결에서 Register를 다시 호출하면 서버가
+// addSess 재사용 분기(같은 host+같은 remote)를 타도록 하고, 첫 토큰은 폐기되어 byToken에서
+// 사라지고 두 번째 토큰만 유효해야 하며 tokmap에 낡은 항목이 남지 않아야 한다.
+func TestReregisterRevokesToken(t *testing.T) {
+	s, pc := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
 
-	ss, err := s.addSess("HOST", "203.0.113.7:5353")
+	// protocol.Connect가 한 번 등록(register)을 수행한다.
+	c, sid, _, err := protocol.Connect(ctx, protocol.H3Config{
+		Addr: pc.LocalAddr().String(), Front: "test.local", Mask: s.mask,
+	}, base, "HOST")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok := ss.tok
-	// DNS 경로로 재등록되려면 addr이 매칭돼야 한다 (H3 세션은 addr이 nil이므로 주입).
-	udpAddr := &net.UDPAddr{IP: net.IPv4(203, 0, 113, 7), Port: 5353}
-	s.mu.Lock()
-	ss.addr = udpAddr
-	s.mu.Unlock()
+	defer c.Close()
 
-	plain, _ := (&protocol.Msg{T: protocol.TReg, Host: "HOST"}).Encode()
-	ct, _ := base.Seal(plain)
-	if err := s.bootstrap(udpAddr, protocol.TunHdr{Tot: 1}, ct); err != nil {
-		t.Fatal(err)
+	ss := s.sess(sid)
+	if ss == nil {
+		t.Fatal("session not registered")
+	}
+	s.mu.Lock()
+	tok := ss.tok
+	s.mu.Unlock()
+	if tok == "" {
+		t.Fatal("first register must issue a token")
 	}
 
-	// 재등록으로 기존 토큰이 폐기되어야 한다.
+	// 같은 연결에서 두 번째 Register — 같은 원격 주소·호스트이므로 addSess 재사용 분기.
+	sid2, _, err := c.Register(ctx, base, "HOST")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sid2 != sid {
+		t.Fatalf("same-conn rereg must reuse sid, got %04x vs %04x", sid2, sid)
+	}
+
+	// 첫 토큰은 폐기되어야 한다.
 	if s.byToken(tok) != nil {
-		t.Fatal("dns re-register must revoke the old token")
+		t.Fatal("reregister must revoke the old token")
 	}
 	s.mu.Lock()
 	_, stale := s.tokmap[tok]
+	second := ss.tok
 	s.mu.Unlock()
 	if stale {
-		t.Fatal("tokmap must hold no stale entry after re-register")
+		t.Fatal("tokmap must hold no stale entry after reregister")
 	}
-	if ss.tok != "" {
-		t.Fatalf("ss.tok must be cleared, got %q", ss.tok)
+	if second == "" || second == tok {
+		t.Fatalf("reregister must issue a fresh token, got %q", second)
+	}
+	if s.byToken(second) != ss {
+		t.Fatal("new token must resolve to the session")
 	}
 }
 
 func TestDetachCtlMarksWriterDead(t *testing.T) {
-	uc, err := net.ListenUDP("udp4", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uc.Close()
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
+	s, _ := newServer(base)
 	ss, err := s.addSess("HOST", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
@@ -211,23 +207,16 @@ func TestDetachCtlMarksWriterDead(t *testing.T) {
 	}
 }
 
-func TestToClientUDPFallback(t *testing.T) {
-	uc, err := net.ListenUDP("udp4", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer uc.Close()
+// TestToClientNoControlStream: 제어 스트림이 없으면(미접속) toClient가 오류를 반환한다.
+// DNS 폴백 경로를 제거했으므로 스트림 전용 동작을 검증한다.
+func TestToClientNoControlStream(t *testing.T) {
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
+	s, _ := newServer(base)
 	ss, err := s.addSess("HOST", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 제어 스트림이 없는 DNS 경로: addr만 있으면 오류 없이 UDP로 보낸다.
-	s.mu.Lock()
-	ss.addr = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}
-	s.mu.Unlock()
-	if err := s.toClient(ss.sid, &protocol.Msg{T: protocol.TBeat}); err != nil {
-		t.Fatalf("udp fallback: %v", err)
+	if err := s.toClient(ss.sid, &protocol.Msg{T: protocol.TBeat}); err == nil {
+		t.Fatal("toClient with no control stream must error")
 	}
 }
