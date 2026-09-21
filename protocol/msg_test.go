@@ -8,7 +8,7 @@ import (
 
 func TestMsgRoundtrip(t *testing.T) {
 	a, _ := json.Marshal(map[string]any{"cmd": CmdWall, "args": map[string]any{"jpg": "QUJD"}})
-	m := &Msg{T: TReq, ID: "ab", A: a}
+	m := &Msg{T: TReq, ID: "ab", A: a, Tok: "tok123"}
 	b, err := m.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -22,6 +22,9 @@ func TestMsgRoundtrip(t *testing.T) {
 	}
 	if g.Args()["jpg"] != "QUJD" {
 		t.Fatalf("args %v", g.Args())
+	}
+	if g.Tok != "tok123" {
+		t.Fatalf("tok %q", g.Tok)
 	}
 }
 

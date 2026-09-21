@@ -36,6 +36,7 @@ type Msg struct {
 	Host string          `json:"host,omitempty"` // reg: 머신명
 	SID  string          `json:"sid,omitempty"`  // skey/res: "04x" 세션 표시
 	K    string          `json:"k,omitempty"`    // skey: b64(32B 세션키)
+	Tok string `json:"tok,omitempty"` // skey: Bearer 토큰
 }
 
 func (m *Msg) Encode() ([]byte, error) { return json.Marshal(m) }
