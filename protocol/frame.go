@@ -16,6 +16,9 @@ func WriteMsg(w io.Writer, c *Cipher, m *Msg, pad int) error {
 	if err != nil {
 		return err
 	}
+	if pad < 0 {
+		pad = 0 // 음수 패딩(-mask 오버라이드)이 make([]byte, ...) 패닉을 막는다
+	}
 	pt := make([]byte, 4+len(js)+pad)
 	binary.BigEndian.PutUint32(pt[:4], uint32(len(js)))
 	copy(pt[4:], js)

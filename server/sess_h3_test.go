@@ -13,7 +13,7 @@ func TestByTokenRoundTrip(t *testing.T) {
 	base, _ := protocol.BaseKey()
 	s, _ := newServer(base)
 
-	ss, err := s.addSess("HOST-A", "192.0.2.1:55555")
+	ss, _, _, _, err := s.addSess("HOST-A", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,18 +40,20 @@ func TestAddSessReuse(t *testing.T) {
 	base, _ := protocol.BaseKey()
 	s, _ := newServer(base)
 
-	ss1, err := s.addSess("HOST", "192.0.2.1:55555")
+	ss1, _, _, _, err := s.addSess("HOST", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tok1 := ss1.tok
 	key1 := append([]byte(nil), ss1.key...)
-	ss2, err := s.addSess("HOST", "192.0.2.1:55555")
+
+	// 같은 host + 같은 IP, 다른 소스 포트 → 재사용 (포트는 매칭 키에서 제외)
+	ss2, _, _, _, err := s.addSess("HOST", "192.0.2.1:60000")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ss2.sid != ss1.sid {
-		t.Fatalf("same host+remote must reuse sid: %04x vs %04x", ss1.sid, ss2.sid)
+		t.Fatalf("same host+ip (different port) must reuse sid: %04x vs %04x", ss1.sid, ss2.sid)
 	}
 	if ss2.tok == tok1 {
 		t.Fatal("re-register must issue a fresh token")
@@ -67,19 +69,65 @@ func TestAddSessReuse(t *testing.T) {
 		t.Fatal("new token must resolve to the session")
 	}
 
-	ss3, err := s.addSess("OTHER", "192.0.2.1:55555")
+	// 다른 host → 새 sid
+	ss3, _, _, _, err := s.addSess("OTHER", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ss3.sid == ss1.sid {
 		t.Fatal("different host must allocate a new sid")
 	}
+
+	// 같은 host + 다른 IP → 새 sid (복제 VM/다른 머신)
+	ss4, _, _, _, err := s.addSess("HOST", "192.0.2.9:55555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ss4.sid == ss1.sid {
+		t.Fatal("different ip must allocate a new sid")
+	}
+}
+
+// TestAddSessReturnsIssuedCreds: addSess가 발급한 sid·key·tok이 반환값으로 자기 정합하게 돌아온다.
+// 호출자가 *sess에서 다시 읽으면 동시 재등록이 교체한 다른 클라이언트 자격이 섞일 수 있다 (리뷰 Finding 3).
+func TestAddSessReturnsIssuedCreds(t *testing.T) {
+	base, _ := protocol.BaseKey()
+	s, _ := newServer(base)
+
+	ss, sid, key, tok, err := s.addSess("HOST", "192.0.2.1:55555")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ss.sid != sid {
+		t.Fatalf("returned sid %04x != ss.sid %04x", sid, ss.sid)
+	}
+	if !bytes.Equal(key, ss.key) {
+		t.Fatal("returned key != ss.key")
+	}
+	if tok != ss.tok {
+		t.Fatal("returned tok != ss.tok")
+	}
+	// 반환 토큰이 세션으로 해석되고, 반환 키가 실제 세션 복호화에 쓰인다.
+	if s.byToken(tok) != ss {
+		t.Fatal("returned token must resolve to the session")
+	}
+	ciph, err := protocol.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := ciph.Seal([]byte("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ss.cipher.Open(sealed); err != nil {
+		t.Fatalf("returned key must decrypt with session cipher: %v", err)
+	}
 }
 
 func TestAttachDetachCtl(t *testing.T) {
 	base, _ := protocol.BaseKey()
 	s, _ := newServer(base)
-	ss, err := s.addSess("HOST", "192.0.2.1:55555")
+	ss, _, _, _, err := s.addSess("HOST", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +235,7 @@ func TestReregisterRevokesToken(t *testing.T) {
 func TestDetachCtlMarksWriterDead(t *testing.T) {
 	base, _ := protocol.BaseKey()
 	s, _ := newServer(base)
-	ss, err := s.addSess("HOST", "192.0.2.1:55555")
+	ss, _, _, _, err := s.addSess("HOST", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +260,7 @@ func TestDetachCtlMarksWriterDead(t *testing.T) {
 func TestToClientNoControlStream(t *testing.T) {
 	base, _ := protocol.BaseKey()
 	s, _ := newServer(base)
-	ss, err := s.addSess("HOST", "192.0.2.1:55555")
+	ss, _, _, _, err := s.addSess("HOST", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
 	}

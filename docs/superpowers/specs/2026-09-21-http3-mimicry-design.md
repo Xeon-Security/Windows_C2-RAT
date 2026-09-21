@@ -89,11 +89,13 @@ PT   = [u32 BE jsonLen] [json] [pad…] // pad는 랜덤 바이트
 - `json`은 기존 `protocol.Msg` JSON이다. 즉 **메시지 스키마·상태코드·명령 집합은 그대로**이고 전송만 바뀐다.
 - `readMsg`는 `len` 상한(8MiB, 기존 `maxFrags` 상당)과 `jsonLen ≤ len(PT)`를 검증한다.
 - 단일 메시지 스트림(snapshot)은 프레이밍 없이 `CT`만 본문에 싣는다(HTTP 본문 길이가 경계).
+- **정직성 노트:** 스크린샷 업로드(`/v1/snapshot`)는 단일 비프레이밍 본문이라 패딩을 의도적으로 우회한다 — 크기 분포가 셰이핑되지 않는다.
 
 ### 6.2 부트스트랩
 
 1. payload → `POST /v1/register`, 본문 = `base.Seal(reg JSON)`.
 2. 서버: 호스트명으로 세션 생성(또는 기존 세션 재사용 — `host`+원격 주소 기준, 기존 로직 유지), 응답 = `base.Seal(skey JSON)` — `Msg{SID, K: b64(세션키), Tok: b64(토큰)}`.
+   - **정직성 노트:** 세션 재사용은 **호스트명 + 클라이언트 IP** 기준이다(포트 제외 — HTTP/3는 재연결마다 소스 포트가 바뀜). 랩 가정: 주소당 호스트명 하나(호스트명당 payload 하나).
 3. 이후 모든 요청은 Bearer 토큰 + 본문은 세션키로 암호화.
 
 `protocol.Msg`에 `Tok` 필드 하나만 추가한다.

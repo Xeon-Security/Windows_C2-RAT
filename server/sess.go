@@ -38,12 +38,21 @@ type h3Writer struct {
 	alive bool
 }
 
+// h3WriteTO: 정체된 HTTP/3 스트림 쓰기가 h3Writer.mu를 무한 점유하지 않게 하는 쓰기 데드라인.
+// wsNode.send의 wsWriteTO(5s)와 같은 패턴이다.
+const h3WriteTO = 5 * time.Second
+
 // send: 메시지를 프레이밍해 스트림에 쓴다. 닫힌 뒤에는 오류를 반환한다(패닉 없음).
+// 쓰기 데드라인을 걸어 정체된 스트림이 뮤텍스를 오래 잡지 않게 한다 (스펙 §8.4).
 func (h *h3Writer) send(m *protocol.Msg) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !h.alive {
 		return fmt.Errorf("control stream closed")
+	}
+	if dw, ok := h.w.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		_ = dw.SetWriteDeadline(time.Now().Add(h3WriteTO))
+		defer dw.SetWriteDeadline(time.Time{}) // 쓰기 후 데드라인 해제
 	}
 	return protocol.WriteMsg(h.w, h.ciph, m, h.pad())
 }
@@ -106,32 +115,37 @@ func (s *server) byToken(tok string) *sess {
 	return s.smap[sid]
 }
 
-// addSess: 호스트·원격 주소 기준으로 세션을 생성하거나 재사용한다.
+// addSess: 호스트·원격 IP 기준으로 세션을 생성하거나 재사용한다.
 // 재사용 시 sid를 유지하되 세션키·토큰은 새로 발급한다 (스펙 §6.2).
-func (s *server) addSess(host, remote string) (*sess, error) {
+// 매칭 키는 host + 원격 IP(포트 제거)다 — HTTP/3는 재연결마다 소스 포트가 바뀌므로
+// 포트를 포함하면 재연결이 항상 새 sid를 발급해 고스트 머신이 생긴다.
+// 발급한 sid·key·tok을 반환값으로 돌려준다: 호출자가 s.mu를 다시 잡고 *sess에서
+// 읽으면, 그 사이 동시 재등록이 key/tok을 교체해 다른 클라이언트의 자격을 섞을 수 있다.
+func (s *server) addSess(host, remote string) (*sess, uint16, []byte, string, error) {
 	key := make([]byte, 32)
 	if _, err := crand.Read(key); err != nil {
-		return nil, err
+		return nil, 0, nil, "", err
 	}
 	ciph, err := protocol.NewCipher(key)
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, "", err
 	}
 	tok, err := newToken()
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, "", err
 	}
+	ip := ipFromRemote(remote) // 매칭 키: 포트 제거
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, ss := range s.smap {
-		if ss.host == host && ss.remote == remote {
+		if ss.host == host && ipFromRemote(ss.remote) == ip {
 			s.clearTokenLocked(ss) // 낡은 토큰 인덱스 정리
 			ss.key = key
 			ss.cipher = ciph
 			ss.tok = tok
 			ss.at = time.Now()
 			s.tokmap[tok] = ss.sid
-			return ss, nil
+			return ss, ss.sid, key, tok, nil
 		}
 	}
 	var sid uint16
@@ -148,7 +162,7 @@ func (s *server) addSess(host, remote string) (*sess, error) {
 	ss := &sess{sid: sid, key: key, cipher: ciph, host: host, remote: remote, tok: tok, at: time.Now()}
 	s.smap[sid] = ss
 	s.tokmap[tok] = sid
-	return ss, nil
+	return ss, sid, key, tok, nil
 }
 
 // attachCtl: 제어 스트림을 세션에 연결하고 at를 갱신한다 (스펙 §8.3).
@@ -161,13 +175,18 @@ func (s *server) attachCtl(ss *sess, w *h3Writer) {
 
 // detachCtl: 자신의 스트림일 때만 ctl을 비우고 writer를 dead로 표시한다.
 // (늦게 끝나는 이전 스트림 정리가 새 스트림 등록을 지우는 것을 막는다 — vncUnregister와 동일 패턴)
+// w.close()는 s.mu 밖에서 호출한다: send가 h3Writer.mu를 잡고 정체된 스트림에 쓰고 있어도
+// 서버 전체(s.mu)가 멈추지 않게 한다.
 func (s *server) detachCtl(ss *sess, w *h3Writer) {
 	s.mu.Lock()
-	if ss.ctl == w {
-		w.close() // send가 dead 스트림에 쓰지 않도록 alive=false (h3Writer.mu 보호)
+	cur := ss.ctl
+	if cur == w {
 		ss.ctl = nil
 	}
 	s.mu.Unlock()
+	if cur == w {
+		w.close() // send가 dead 스트림에 쓰지 않도록 alive=false (h3Writer.mu 보호)
+	}
 }
 
 // touch: 세션 활동 시각을 갱신한다.

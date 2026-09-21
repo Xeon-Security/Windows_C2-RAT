@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -304,5 +305,75 @@ func TestH3PaddingObservableOnWire(t *testing.T) {
 
 	if delta := n1 - n0; delta < 512 {
 		t.Fatalf("패딩이 와이어에서 관측되지 않음: pad0=%d pad512=%d delta=%d (want >=512)", n0, n1, delta)
+	}
+}
+
+// 6) register 응답의 skey가 자기 정합적이어야 한다: sid는 실제 세션으로 해석되고,
+// 토큰은 byToken으로 그 세션을 가리키며, 키는 세션 복호화에 쓰인다 (리뷰 Finding 3).
+func TestRegisterSkeySelfConsistent(t *testing.T) {
+	s, pc := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := protocol.H3Config{Addr: pc.LocalAddr().String(), Front: "test.local", Mask: s.mask}
+	c, err := protocol.DialH3(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	reg, err := (&protocol.Msg{T: protocol.TReg, Host: "HOST"}).Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct, err := s.base.Seal(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Post(ctx, "/v1/register", ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := s.base.Open(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sk protocol.Msg
+	if err := sk.Decode(raw); err != nil {
+		t.Fatal(err)
+	}
+
+	sid, err := strconv.ParseUint(sk.SID, 16, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := s.sess(uint16(sid))
+	if ss == nil {
+		t.Fatalf("skey sid %s resolves to no session", sk.SID)
+	}
+	if s.byToken(sk.Tok) != ss {
+		t.Fatal("skey token must resolve to the session")
+	}
+	key, err := base64.StdEncoding.DecodeString(sk.K)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(key, ss.key) {
+		t.Fatal("skey key must match the session key")
+	}
+	ciph, err := protocol.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := ciph.Seal([]byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ss.cipher.Open(sealed); err != nil {
+		t.Fatalf("skey key must decrypt with session cipher: %v", err)
 	}
 }

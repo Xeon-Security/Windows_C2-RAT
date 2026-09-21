@@ -50,8 +50,8 @@ func TestBootstrapDedup(t *testing.T) {
 	}
 }
 
-// 다른 연결(다른 원격 주소) → 별도 sid (충돌 금지)
-func TestBootstrapDistinctConns(t *testing.T) {
+// 다른 연결(다른 소스 포트)이지만 같은 host → 같은 IP(루프백)라 sid 재사용 (포트는 매칭 키에서 제외)
+func TestBootstrapReuseAcrossConns(t *testing.T) {
 	s, pc := newTestServer(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -75,8 +75,41 @@ func TestBootstrapDistinctConns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if sid1 != sid2 {
+		t.Fatalf("same host+ip across conns must reuse sid, got %04x vs %04x", sid1, sid2)
+	}
+	if got := len(s.machines()); got != 1 {
+		t.Fatalf("want 1 machine after same-host reconnect, got %d", got)
+	}
+}
+
+// 다른 host → 별도 sid (충돌 금지)
+func TestBootstrapDistinctHosts(t *testing.T) {
+	s, pc := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	base, _ := protocol.BaseKey()
+	cfg := protocol.H3Config{Addr: pc.LocalAddr().String(), Front: "test.local", Mask: s.mask}
+	c1, err := protocol.DialH3(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c1.Close()
+	c2, err := protocol.DialH3(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	sid1, _, err := c1.Register(ctx, base, "FAKE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid2, _, err := c2.Register(ctx, base, "OTHER")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if sid1 == sid2 {
-		t.Fatalf("distinct conns should get distinct sids, both %04x", sid1)
+		t.Fatalf("distinct hosts should get distinct sids, both %04x", sid1)
 	}
 	if got := len(s.machines()); got != 2 {
 		t.Fatalf("want 2 machines, got %d", got)
@@ -103,7 +136,7 @@ func TestHeartbeatAck(t *testing.T) {
 func TestExpireIdle(t *testing.T) {
 	base, _ := protocol.BaseKey()
 	s, _ := newServer(base)
-	ss, err := s.addSess("FAKE", "192.0.2.1:55555")
+	ss, _, _, _, err := s.addSess("FAKE", "192.0.2.1:55555")
 	if err != nil {
 		t.Fatal(err)
 	}

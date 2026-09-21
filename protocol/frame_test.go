@@ -67,3 +67,17 @@ func TestPaddingIncreasesCiphertext(t *testing.T) {
 		t.Fatalf("padding not applied: %d vs %d", a.Len(), b.Len())
 	}
 }
+
+// TestWriteMsgNegativePadClamped: 음수 패딩(-mask 오버라이드)이 make([]byte, ...) 패닉을
+// 일으키지 않고 0으로 클램프되어야 한다 (리뷰 Finding 4).
+func TestWriteMsgNegativePadClamped(t *testing.T) {
+	key := bytes.Repeat([]byte{3}, 32)
+	c, _ := NewCipher(key)
+	var buf bytes.Buffer
+	if err := WriteMsg(&buf, c, &Msg{T: TBeat}, -64); err != nil {
+		t.Fatalf("negative pad must not error: %v", err)
+	}
+	if _, err := ReadMsg(&buf, c); err != nil {
+		t.Fatalf("roundtrip after negative pad: %v", err)
+	}
+}

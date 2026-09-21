@@ -139,16 +139,14 @@ func (s *server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad reg", http.StatusBadRequest)
 		return
 	}
-	ss, err := s.addSess(m.Host, r.RemoteAddr)
+	_, sid, key, tok, err := s.addSess(m.Host, r.RemoteAddr)
 	if err != nil {
 		http.Error(w, "session", http.StatusInternalServerError)
 		return
 	}
 	s.pushMachines()
-	// 재등록과의 경합을 피하려고 응답 필드를 s.mu 아래에서 1회 캡처한다.
-	s.mu.Lock()
-	sid, key, tok := ss.sid, ss.key, ss.tok
-	s.mu.Unlock()
+	// sid·key·tok은 addSess가 s.mu 아래에서 발급해 반환한 값 그대로 쓴다.
+	// 여기서 *sess를 다시 읽으면 동시 재등록이 교체한 다른 클라이언트의 자격이 섞일 수 있다.
 	sk := &protocol.Msg{T: protocol.TSKey, SID: sidHex(sid), K: base64.StdEncoding.EncodeToString(key), Tok: tok}
 	plain, err := sk.Encode()
 	if err != nil {

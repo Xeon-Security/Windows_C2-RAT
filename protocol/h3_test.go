@@ -137,6 +137,28 @@ func TestH3BidiStream(t *testing.T) {
 	}
 }
 
+// TestH3OpenBidiRejectsNon200: 서버가 401(토큰 폐기/만료)을 돌려주면 OpenBidi는 스트림이 아니라
+// 상태를 담은 오류를 반환해야 한다 (리뷰 Finding 1).
+func TestH3OpenBidiRejectsNon200(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/stream", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	addr, _ := testH3Server(t, mux)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := DialH3(ctx, H3Config{Addr: addr, Front: "test.local", Mask: DefaultMask()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	b, err := c.OpenBidi(ctx, "/v1/stream")
+	if err == nil {
+		_ = b.Close()
+		t.Fatal("OpenBidi must reject a 401 response, got nil error")
+	}
+}
+
 // TestH3CloseIdempotent: Close()는 두 번 호출해도 패닉 없이 안전해야 한다 (전송/연결 정리).
 func TestH3CloseIdempotent(t *testing.T) {
 	addr, _ := testH3Server(t, http.NewServeMux())

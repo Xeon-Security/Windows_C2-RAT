@@ -165,10 +165,20 @@ func (c *H3Conn) OpenBidi(ctx context.Context, path string) (Bidi, error) {
 		return nil, err
 	}
 	if err := str.SendRequestHeader(c.req(ctx, http.MethodPost, path)); err != nil {
+		_ = str.Close()
 		return nil, err
 	}
-	if _, err := str.ReadResponse(); err != nil {
+	resp, err := str.ReadResponse()
+	if err != nil {
+		_ = str.Close()
 		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		// 서버가 거부(401 토큰 폐기/만료, 500 등)한 스트림을 성공으로 오인하지 않는다.
+		// 같은 실패 경로에서 스트림이 누수되지 않도록 정리한다.
+		str.CancelWrite(0)
+		_ = str.Close()
+		return nil, fmt.Errorf("protocol: %s status %d", path, resp.StatusCode)
 	}
 	return str, nil
 }
