@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"sync"
 	"time"
 
@@ -87,6 +90,35 @@ func (c *client) beatLoop(stop <-chan struct{}) {
 				log.Printf("heartbeat: %v", err)
 			}
 		}
+	}
+}
+
+// junkTrain: 세션 시작을 흐린다 — 실제 SDK가 하는 것처럼 설정/정적 자산 요청 몇 건을
+// 랜덤 지연으로 보낸다 (스펙 §7 정크 트레인 Jc/Jmin/Jmax). 실패는 치명적이지 않아
+// 로그만 남기고 계속한다.
+func (c *client) junkTrain(ctx context.Context) {
+	for i := 0; i < c.mask.Junk; i++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(c.mask.Jitter()):
+		}
+		var (
+			resp *http.Response
+			err  error
+		)
+		if i%2 == 1 {
+			// 정적 자산 요청은 실제 SDK/부트스트랩 동작과 같은 모양 (GET)
+			resp, err = c.h3.Get(ctx, "/static/app.js")
+		} else {
+			resp, err = c.h3.Post(ctx, "/v1/config", nil)
+		}
+		if err != nil {
+			log.Printf("junk %d: %v", i, err)
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
 	}
 }
 

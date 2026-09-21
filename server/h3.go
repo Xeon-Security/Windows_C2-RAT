@@ -178,10 +178,12 @@ func (s *server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	st := hs.HTTPStream() // 응답 헤더 200 전송 + 스트림 소유권 획득
 	// 세션키는 재등록 시 교체되므로 스트림 수명 동안 고정해 캡처한다 (s.mu 아래 1회 읽기).
+	// pad도 같은 뮤텍스 아래 캡처해, 테스트가 s.mask를 교체해도 -race에서 안전하게 새 값을 쓴다.
 	s.mu.Lock()
 	ciph := ss.cipher
+	pad := s.mask.Pad
 	s.mu.Unlock()
-	wr := &h3Writer{w: st, ciph: ciph, pad: s.mask.Pad, alive: true}
+	wr := &h3Writer{w: st, ciph: ciph, pad: pad, alive: true}
 	s.attachCtl(ss, wr)
 	defer s.detachCtl(ss, wr)
 	defer st.Close()

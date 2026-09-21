@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net"
@@ -258,5 +259,50 @@ func TestH3LiveBridge(t *testing.T) {
 	}
 	if !bytes.Equal(got2, []byte{9, 8, 7}) {
 		t.Fatalf("client->browser %v", got2)
+	}
+}
+
+// beatAckFramedLen: TBeat를 보내고 서버 ack의 프레임 길이(4바이트 길이 프리픽스)를 읽는다.
+// protocol.ReadMsg는 길이 프리픽스를 소비하므로, 여기서는 스트림을 직접 읽어 와이어 크기를 잰다.
+func beatAckFramedLen(t *testing.T, b protocol.Bidi, ciph *protocol.Cipher, sid uint16) int {
+	t.Helper()
+	if err := protocol.WriteMsg(b, ciph, &protocol.Msg{T: protocol.TBeat, SID: sidHex(sid)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	var hdr [4]byte
+	if _, err := io.ReadFull(b, hdr[:]); err != nil {
+		t.Fatal(err)
+	}
+	return int(binary.BigEndian.Uint32(hdr[:]))
+}
+
+// 5) 패딩이 실제 와이어에서 관측된다: 같은 TBeat ack의 프레임 길이가 s.mask.PadMin/PadMax에
+// 따라 커진다. h3Writer.pad는 제어 스트림 오픈(attachCtl) 시점에 캡처되므로, 마스크 교체 후
+// 두 번째 제어 스트림이 새 값을 사용한다 (스펙 §6.3 ContentPaddingAddition).
+func TestH3PaddingObservableOnWire(t *testing.T) {
+	s, pc := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// (a) 패딩 0
+	s.mu.Lock()
+	s.mask.PadMin, s.mask.PadMax = 0, 0
+	s.mu.Unlock()
+	c, sid, ciph, b := fakeH3(t, s, pc)
+	n0 := beatAckFramedLen(t, b, ciph, sid)
+
+	// (b) 패딩 512: 마스크 교체 후 두 번째 제어 스트림
+	s.mu.Lock()
+	s.mask.PadMin, s.mask.PadMax = 512, 512
+	s.mu.Unlock()
+	b2, err := c.OpenBidi(ctx, "/v1/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b2.Close()
+	n1 := beatAckFramedLen(t, b2, ciph, sid)
+
+	if delta := n1 - n0; delta < 512 {
+		t.Fatalf("패딩이 와이어에서 관측되지 않음: pad0=%d pad512=%d delta=%d (want >=512)", n0, n1, delta)
 	}
 }

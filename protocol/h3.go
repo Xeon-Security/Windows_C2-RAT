@@ -186,11 +186,15 @@ func Connect(ctx context.Context, cfg H3Config, base *Cipher, host string) (*H3C
 			}
 			_ = c.Close()
 		}
-		log.Printf("register retry in 3s: %v", err)
+		d := 3*time.Second + cfg.Mask.Jitter()
+		if d < time.Second {
+			d = time.Second // 음수/0 오버라이드가 핫루프 즉시 재시도를 못 하게 하한
+		}
+		log.Printf("register retry in %v: %v", d, err)
 		select {
 		case <-ctx.Done():
 			return nil, 0, nil, ctx.Err()
-		case <-time.After(3 * time.Second):
+		case <-time.After(d):
 		}
 	}
 }

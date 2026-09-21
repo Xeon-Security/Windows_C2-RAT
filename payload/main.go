@@ -96,6 +96,7 @@ func main() {
 		stop := make(chan struct{})
 		go c.beatLoop(stop)
 		log.Printf("session %04x established", sid)
+		c.junkTrain(ctx)
 		err = c.loop()
 		close(stop)
 		_ = ctl.Close()
