@@ -128,13 +128,17 @@ func (c *client) shoot() {
 		log.Printf("capture: %v", err)
 		return
 	}
-	plain, err := c.cipher.Seal(jpg)
+	sid, ciph := c.getSession()
+	if ciph == nil {
+		return
+	}
+	plain, err := ciph.Seal(jpg)
 	if err != nil {
 		log.Printf("capture seal: %v", err)
 		return
 	}
 	buf := make([]byte, 2+1+4+len(plain))
-	binary.BigEndian.PutUint16(buf[0:2], c.sid)
+	binary.BigEndian.PutUint16(buf[0:2], sid)
 	buf[2] = 0 // kind: 화면 프레임
 	binary.BigEndian.PutUint32(buf[3:7], uint32(len(plain)))
 	copy(buf[7:], plain)

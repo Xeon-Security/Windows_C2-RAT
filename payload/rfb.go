@@ -36,8 +36,9 @@ func (c *client) serveVNC() {
 		log.Printf("vnc stream: %v", err)
 		return
 	}
+	sid, _ := c.getSession()
 	var hdr [3]byte
-	binary.BigEndian.PutUint16(hdr[0:2], c.sid)
+	binary.BigEndian.PutUint16(hdr[0:2], sid)
 	hdr[2] = 1 // kind: RFB
 	if _, err := st.Write(hdr[:]); err != nil {
 		log.Printf("vnc write: %v", err)

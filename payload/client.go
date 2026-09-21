@@ -12,19 +12,43 @@ import (
 	"rhkwp/protocol"
 )
 
+const (
+	helloRetryInterval = 3 * time.Second
+	helloAttemptTO     = 4 * time.Second
+	heartbeatInterval  = 25 * time.Second
+	serverAliveTO      = 90 * time.Second
+)
+
 type client struct {
 	conn   *net.UDPConn
 	host   net.IP
+	mu     sync.RWMutex
 	cipher *protocol.Cipher
 	sid    uint16
 	seq    uint16
 	defrag *protocol.Defrag
-	mu     sync.Mutex
 }
 
 func txid() uint16 { return uint16(rand.Int()) }
 
-func (c *client) send(ciph *protocol.Cipher, m *protocol.Msg) error {
+func (c *client) getSession() (uint16, *protocol.Cipher) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.sid, c.cipher
+}
+
+func (c *client) setSession(sid uint16, ciph *protocol.Cipher) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.sid = sid
+	c.cipher = ciph
+}
+
+func (c *client) send(m *protocol.Msg) error {
+	sid, ciph := c.getSession()
+	if ciph == nil {
+		return nil
+	}
 	plain, err := m.Encode()
 	if err != nil {
 		return err
@@ -36,7 +60,7 @@ func (c *client) send(ciph *protocol.Cipher, m *protocol.Msg) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, o := range protocol.FragOffsets(len(ct)) {
-		h := protocol.TunHdr{Sid: c.sid, Seq: c.seq, Idx: o.Idx, Tot: o.Tot}
+		h := protocol.TunHdr{Sid: sid, Seq: c.seq, Idx: o.Idx, Tot: o.Tot}
 		c.seq++
 		if _, err := c.conn.Write(protocol.FragBuild(txid(), false, h, ct[o.Start:o.Start+o.Len])); err != nil {
 			return err
@@ -45,40 +69,51 @@ func (c *client) send(ciph *protocol.Cipher, m *protocol.Msg) error {
 	return nil
 }
 
-// hello: 기본키로 reg 전송 → 서버가 발급한 세션키 수신
-func (c *client) hello() error {
+// hello: 서버가 나중에 켜져도 목록에 뜨도록 무한 재시도
+func (c *client) hello() {
 	base, err := protocol.BaseKey()
 	if err != nil {
-		return err
+		log.Fatal(err)
 	}
+	for {
+		if c.tryHelloOnce(base) {
+			return
+		}
+		log.Printf("register retry in %v", helloRetryInterval)
+		time.Sleep(helloRetryInterval)
+	}
+}
+
+func (c *client) tryHelloOnce(base *protocol.Cipher) bool {
 	plain, err := (&protocol.Msg{T: protocol.TReg, Host: hostname()}).Encode()
 	if err != nil {
-		return err
+		return false
 	}
 	ct, err := base.Seal(plain)
 	if err != nil {
-		return err
+		return false
 	}
 	for _, o := range protocol.FragOffsets(len(ct)) {
 		h := protocol.TunHdr{Sid: 0, Idx: o.Idx, Tot: o.Tot}
 		if _, err := c.conn.Write(protocol.FragBuild(txid(), false, h, ct[o.Start:o.Start+o.Len])); err != nil {
-			return err
+			return false
 		}
 	}
 	pkt := make([]byte, 4096)
-	if err := c.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		return err
+	if err := c.conn.SetReadDeadline(time.Now().Add(helloAttemptTO)); err != nil {
+		return false
 	}
+	defrag := protocol.NewDefrag()
 	for {
 		n, _, err := c.conn.ReadFromUDP(pkt)
 		if err != nil {
-			return err
+			return false
 		}
 		h, frag, err := protocol.FragParse(pkt[:n])
 		if err != nil || h.Sid != 0 {
 			continue
 		}
-		raw, ok := c.defrag.Feed(h, frag)
+		raw, ok := defrag.Feed(h, frag)
 		if !ok {
 			continue
 		}
@@ -92,36 +127,65 @@ func (c *client) hello() error {
 		}
 		sid, err := strconv.ParseUint(m.SID, 16, 16)
 		if err != nil {
-			return err
+			return false
 		}
 		key, err := base64.StdEncoding.DecodeString(m.K)
 		if err != nil {
-			return err
+			return false
 		}
-		if c.cipher, err = protocol.NewCipher(key); err != nil {
-			return err
+		ciph, err := protocol.NewCipher(key)
+		if err != nil {
+			return false
 		}
-		c.sid = uint16(sid)
-		return c.conn.SetReadDeadline(time.Time{})
+		c.setSession(uint16(sid), ciph)
+		_ = c.conn.SetReadDeadline(time.Time{})
+		return true
+	}
+}
+
+// beatLoop: 세션 유지 하트비트. 서버 재시작 감지는 loop의 read deadline이 담당.
+func (c *client) beatLoop(stop <-chan struct{}) {
+	tk := time.NewTicker(heartbeatInterval)
+	defer tk.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tk.C:
+			sid, _ := c.getSession()
+			if err := c.send(&protocol.Msg{T: protocol.TBeat, SID: sessionHex(sid)}); err != nil {
+				log.Printf("heartbeat: %v", err)
+			}
+		}
 	}
 }
 
 func (c *client) loop() error {
 	pkt := make([]byte, 4096)
+	if err := c.conn.SetReadDeadline(time.Now().Add(serverAliveTO)); err != nil {
+		return err
+	}
 	for {
 		n, _, err := c.conn.ReadFromUDP(pkt)
 		if err != nil {
 			return err
 		}
-		h, frag, err := protocol.FragParse(pkt[:n])
-		if err != nil || h.Sid != c.sid {
+		sid, ciph := c.getSession()
+		if ciph == nil {
 			continue
 		}
-		raw, ok := c.defrag.Feed(h, frag)
+		h, frag, err := protocol.FragParse(pkt[:n])
+		if err != nil || h.Sid != sid {
+			continue
+		}
+		c.mu.RLock()
+		d := c.defrag
+		c.mu.RUnlock()
+		raw, ok := d.Feed(h, frag)
 		if !ok {
 			continue
 		}
-		dec, err := c.cipher.Open(raw)
+		dec, err := ciph.Open(raw)
 		if err != nil {
 			continue
 		}
@@ -129,11 +193,15 @@ func (c *client) loop() error {
 		if err := m.Decode(dec); err != nil {
 			continue
 		}
+		// 서버 살아있음 확인 → deadline 연장
+		_ = c.conn.SetReadDeadline(time.Now().Add(serverAliveTO))
 		switch m.T {
 		case protocol.TReq:
 			go c.dispatch(m)
 		case protocol.TInp:
 			handleInput(m)
+		case protocol.TBeat:
+			// 서버 ack, deadline 연장으로 충분
 		}
 	}
 }
@@ -141,8 +209,9 @@ func (c *client) loop() error {
 func (c *client) dispatch(m *protocol.Msg) {
 	ok, data := c.handle(m)
 	res := m.Res(m.ID, ok, data)
-	res.SID = sessionHex(c.sid)
-	if err := c.send(c.cipher, res); err != nil {
+	sid, _ := c.getSession()
+	res.SID = sessionHex(sid)
+	if err := c.send(res); err != nil {
 		log.Printf("res %s: %v", m.Cmd(), err)
 	}
 }

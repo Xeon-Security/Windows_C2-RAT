@@ -9,6 +9,7 @@ const (
 	TRes  = "res"
 	TInp = "inp"
 	TEvt = "evt" // payload → 서버 일방 push(키로거 이벤트)
+	TBeat = "hb"  // payload → 서버 하트비트(세션 유지), 서버 → payload ack
 )
 
 const (

@@ -30,6 +30,7 @@ func main() {
 			log.Fatalf("udp loop: %v", err)
 		}
 	}()
+	go s.reaper()
 	go serveQUIC(s, *quicAddr)
 	log.Printf("dns :%d / quic %s / web :%d", *udpPort, *quicAddr, *httpPort)
 	s.serveHTTP(*httpPort)

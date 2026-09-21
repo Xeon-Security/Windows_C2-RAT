@@ -133,7 +133,8 @@ func klWorker(c *client, done chan struct{}) {
 		}
 		a, err := json.Marshal(buf)
 		if err == nil {
-			if err := c.send(c.cipher, &protocol.Msg{T: protocol.TEvt, SID: sessionHex(c.sid), A: a}); err != nil {
+			sid, _ := c.getSession()
+			if err := c.send(&protocol.Msg{T: protocol.TEvt, SID: sessionHex(sid), A: a}); err != nil {
 				log.Printf("evt: %v", err)
 			}
 		}

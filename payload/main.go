@@ -5,6 +5,7 @@ import (
 	"flag"
 	"log"
 	"net"
+	"time"
 
 	"rhkwp/protocol"
 )
@@ -41,11 +42,19 @@ func main() {
 		log.Fatal(err)
 	}
 	c := &client{conn: uc, host: ip, defrag: protocol.NewDefrag()}
-	if err := c.hello(); err != nil {
-		log.Fatal(err)
-	}
-	log.Printf("session %04x established", c.sid)
-	if err := c.loop(); err != nil {
-		log.Fatal(err)
+	for {
+		c.hello()
+		sid, _ := c.getSession()
+		log.Printf("session %04x established", sid)
+		stop := make(chan struct{})
+		go c.beatLoop(stop)
+		err := c.loop()
+		close(stop)
+		log.Printf("disconnected (%v), re-register in 5s", err)
+		c.mu.Lock()
+		c.defrag = protocol.NewDefrag()
+		c.mu.Unlock()
+		// ponytail: 5s 고정 재접속
+		time.Sleep(5 * time.Second)
 	}
 }

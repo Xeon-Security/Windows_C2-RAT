@@ -102,6 +102,8 @@ func (s *server) loop() error {
 			s.broadcast(m)
 		case protocol.TEvt:
 			s.pushEvt(m)
+		case protocol.TBeat:
+			_ = s.toClient(ss.sid, &protocol.Msg{T: protocol.TBeat, SID: m.SID})
 		}
 	}
 }
@@ -131,11 +133,39 @@ func (s *server) bootstrap(addr *net.UDPAddr, h protocol.TunHdr, frag []byte) er
 		return err
 	}
 	s.mu.Lock()
-	sid := s.next
-	s.next++
-	s.smap[sid] = &sess{sid: sid, key: key, cipher: ciph, host: m.Host, addr: addr, defrag: protocol.NewDefrag(), at: time.Now()}
+	var sid uint16
+	reused := false
+	for _, ss := range s.smap {
+		if ss.host == m.Host && ss.addr.String() == addr.String() {
+			sid = ss.sid
+			ss.key = key
+			ss.cipher = ciph
+			ss.addr = addr
+			ss.at = time.Now()
+			ss.defrag = protocol.NewDefrag()
+			reused = true
+			break
+		}
+	}
+	if !reused {
+		for {
+			sid = s.next
+			s.next++
+			if s.next == 0 {
+				s.next = 1 // 0은 부트스트랩 예약
+			}
+			if sid != 0 {
+				break
+			}
+		}
+		s.smap[sid] = &sess{sid: sid, key: key, cipher: ciph, host: m.Host, addr: addr, defrag: protocol.NewDefrag(), at: time.Now()}
+	}
 	s.mu.Unlock()
-	log.Printf("new machine %q (%s)", m.Host, sidHex(sid))
+	if reused {
+		log.Printf("re-register %q (%s)", m.Host, sidHex(sid))
+	} else {
+		log.Printf("new machine %q (%s)", m.Host, sidHex(sid))
+	}
 	s.pushMachines()
 	sk := &protocol.Msg{T: protocol.TSKey, SID: sidHex(sid), K: base64.StdEncoding.EncodeToString(key)}
 	plain, err := sk.Encode()
@@ -200,6 +230,33 @@ func (s *server) machines() []map[string]string {
 		out = append(out, map[string]string{"sid": sidHex(ss.sid), "host": ss.host, "ip": addrIP(ss.addr)})
 	}
 	return out
+}
+
+// sessionIdleTO: 하트비트(25s) 3회 유실 + 여유. 초과 시 고스트 세션 정리.
+const sessionIdleTO = 120 * time.Second
+
+func (s *server) expireIdle(now time.Time) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for sid, ss := range s.smap {
+		if now.Sub(ss.at) > sessionIdleTO {
+			delete(s.smap, sid)
+			n++
+		}
+	}
+	return n
+}
+
+func (s *server) reaper() {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for range t.C {
+		if n := s.expireIdle(time.Now()); n > 0 {
+			log.Printf("expired %d session(s)", n)
+			s.pushMachines()
+		}
+	}
 }
 
 // --- 웹소켓 브로드캐스트 ---
