@@ -43,6 +43,15 @@ func (c *client) transport() (*protocol.H3Conn, *protocol.Cipher) {
 	return c.h3, c.cipher
 }
 
+// disconnect: 닫힌 연결/스트림을 가리키는 필드를 지워, 진행 중인
+// shoot/serveVNC/dispatch 고루틴이 닫힌 핸들을 스냅샷하지 못하게 한다.
+func (c *client) disconnect() {
+	c.mu.Lock()
+	c.h3 = nil
+	c.ctl = nil
+	c.mu.Unlock()
+}
+
 // send: 메시지를 프레이밍해 제어 스트림에 쓴다. dispatch/beatLoop/keylog가
 // 동시에 호출하므로 스트림 Write는 wmu로 직렬화한다 (서버 h3Writer 패턴).
 // 재접속이 cipher/ctl을 갈아끼우므로 둘을 mu 아래에서 함께 스냅샷한다.
@@ -60,9 +69,14 @@ func (c *client) send(m *protocol.Msg) error {
 }
 
 // beatLoop: 세션 유지 하트비트. 셰이핑 고정 간격 노출을 피하려고 mask.Jitter()를 섞는다.
+// 병적인 -mask 오버라이드(음수 Jitter)가 time.NewTimer 패닉을 일으키지 않도록 하한을 둔다.
 func (c *client) beatLoop(stop <-chan struct{}) {
 	for {
-		t := time.NewTimer(heartbeatInterval + c.mask.Jitter())
+		d := heartbeatInterval + c.mask.Jitter()
+		if d < time.Second {
+			d = time.Second
+		}
+		t := time.NewTimer(d)
 		select {
 		case <-stop:
 			t.Stop()

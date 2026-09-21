@@ -76,7 +76,9 @@ func main() {
 	for {
 		h3, sid, ciph, err := protocol.Connect(ctx, cfg, base, hostname())
 		if err != nil {
-			log.Fatalf("register: %v", err)
+			log.Printf("register: %v", err)
+			time.Sleep(5 * time.Second)
+			continue
 		}
 		ctl, err := h3.OpenBidi(ctx, "/v1/stream")
 		if err != nil {
@@ -98,6 +100,7 @@ func main() {
 		close(stop)
 		_ = ctl.Close()
 		_ = h3.Close()
+		c.disconnect()
 		log.Printf("disconnected (%v), re-register in 5s", err)
 		// ponytail: 5s 고정 재접속
 		time.Sleep(5 * time.Second)
