@@ -1,6 +1,6 @@
 # HTTP/3 위장 전환 — 디자인 스펙
 
-**날짜:** 2026-09-21 · **상태:** 검토 대기 · **선행:** `2026-09-20-c2-rat-design.md`, `2026-09-20-novnc-remote-control-design.md`
+**날짜:** 2026-09-21 · **상태:** 승인됨 (구현 완료) · **선행:** `2026-09-20-c2-rat-design.md`, `2026-09-20-novnc-remote-control-design.md` · **계획:** `../plans/2026-09-21-http3-mimicry.md`
 
 ## 1. 목적
 
@@ -206,3 +206,35 @@ PT   = [u32 BE jsonLen] [json] [pad…] // pad는 랜덤 바이트
 - HTTP/3 datagrams(RFC 9297), extended CONNECT(RFC 9220), WebTransport — 사용하지 않는다. 우리 용도는 일반 요청 스트림으로 충분하고, 드문 확장은 오히려 지문이 된다.
 - DNS 폴백 없음(D1). 차단 환경 대응이 필요해지면 후속 스펙.
 - 기존 스펙의 제약은 유지: **세션·키는 RAM 전용**, 서버/payload 동시 업그레이드 필요(와이어 호환 없음), UI/`/vnc`는 신뢰된 LAN 전제.
+
+### 구현 결과
+
+호스트에서 검증된 사실 (2026-09-21, `http3-mimicry` 브랜치):
+
+- `make test` 통과 — `go vet ./protocol ./server` + `go test ./protocol ./server` + `GOOS=windows GOARCH=amd64 go vet ./payload`.
+- `go test ./protocol -race`·`go test ./server -race` 통과 (레이스 검출 없음).
+- 패딩 셰이핑은 실제 와이어 바이트로 검증됨: `TestH3PaddingObservableOnWire`가 같은 TBeat ack의 프레임 길이를 `PadMin/PadMax = 0` vs `512`로 측정해 프레임 길이 차이(delta) ≥ 512를 확인.
+- decoy 정크 트레인 엔드포인트 검증됨: `/v1/config` → 200 + `application/json`, `/static/app.js` → 200 + JavaScript (`TestDecoyJunkTrainEndpoints`).
+- DNS 터널 제거 확인: `grep -rn 'FragBuild\|FragParse\|dnstun' --include='*.go' .` 결과 0건.
+- Windows payload는 여전히 컴파일·링크됨 — `GOOS=windows GOARCH=amd64 go vet ./payload` 통과, 산출물은 `PE32+ (GUI) x86-64`, UPX 전 약 7.9 MB.
+
+**수동 검증 보류 (미실행):** 구현 환경에 Windows VM과 외부 관찰자가 없어 §11 수동 체크리스트는 실행하지 못했다. 다음 항목은 배포 전 수동 확인이 필요하다.
+
+1. Wireshark: `quic` 필터 → ALPN `h3`, SNI = 프런트 도메인, Initial 1200B. `http3` 디섹션에서 `POST /v1/stream` 헤더/`200` 확인.
+2. `curl -k --http3 https://<ip>:443/` → decoy 페이지, `curl -k https://<ip>:443/`(TCP) → decoy + `Alt-Svc`.
+3. VM에서 UI 4탭(화면/입력/정보/설정) + noVNC 실시간 제어 + 키로거 동작, 서버 재기동 후 재등록.
+
+**구현 중 발견된 표면적 편차 (기록용):**
+
+- `Alt-Svc`의 `ma` 값은 quic-go `SetQUICHeaders`가 고정하는 `ma=2592000`이다(§8.1·계획에 스케치된 `86400`이 아님).
+- payload `-mask` 플래그는 `protocol.Mask`를 JSON 디코드하는데, `JitMin/JitMax/KeepAlive/Idle`이 `time.Duration` 필드라 커스텀 JSON 태그 없이 **정수 나노초**로 받는다(예: `"KeepAlive": 20000000000` = 20s).
+
+## 13. 실행 중 계획 변경
+
+계획(`../plans/2026-09-21-http3-mimicry.md`)은 작성 시점의 예상이며, 실행 중 아래 결함이 발견되어 수정되었다. 계획 파일은 그대로 두고 여기에 기록한다.
+
+- 계획 Task 5가 HTTP/3 핸들러가 존재하기 전에 DNS 기반 테스트(`smoke_test.go`·`ws_test.go`)를 재작성하도록 지시 → 핸들러가 먼저 필요해 재작성은 Task 6로 이동.
+- `server/quic.go`가 UDP/443에 바인딩해 새 HTTP/3 리스너와 충돌 → Task 5에서 삭제(원시 QUIC 프레이밍은 더 이상 사용하지 않음).
+- 계획의 `http.FileServer` 404 단언은 커스텀 404 페이지 없이는 실패 → `server/web/decoy/404.html` 추가.
+- 계획이 요구한 Windows-VM E2E 단계는 이 환경에서 실행 불가 → 호스트 실행 가능한 게이트(`make test`, `-race`, 패딩 와이어 테스트, 빌드)로 대체하고, VM 체크리스트는 §12 구현 결과의 수동 검증 보류 항목으로 이관.
+- 계획 스케치의 `DialH3`는 `http3.Transport`를 누수 → `H3Conn`에 transport를 저장하고 `Close()`에서 연결과 함께 닫도록 수정.
