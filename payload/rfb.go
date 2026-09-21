@@ -64,6 +64,7 @@ func screenWH() (int, int, error) {
 }
 
 // rfbServe: RFB 3.8 핸드셰이크 후 클라이언트 메시지 루프
+// 지연 단축: FUR 버스트 병합 + 요청 영역만 JPEG 인코딩(해상도 유지) + 풀 재사용.
 func rfbServe(rw io.ReadWriter) error {
 	w, h, err := screenWH()
 	if err != nil {
@@ -75,37 +76,63 @@ func rfbServe(rw io.ReadWriter) error {
 	var last byte
 	var wantCursor bool
 	var cur cursorState
+	var pending *pendingMsg
 	for {
-		var t [1]byte
-		if _, err := io.ReadFull(rw, t[:]); err != nil {
-			return err
+		var typ byte
+		var pre []byte
+		if pending != nil {
+			typ, pre, pending = pending.typ, pending.data, nil
+		} else {
+			var t [1]byte
+			if _, err := io.ReadFull(rw, t[:]); err != nil {
+				return err
+			}
+			typ = t[0]
 		}
-		switch t[0] {
+		switch typ {
 		case 0: // SetPixelFormat: 3 pad + 16 pixel format
+			if pre != nil {
+				continue
+			}
 			if err := skipN(rw, 19); err != nil {
 				return err
 			}
 		case 2: // SetEncodings: 1 pad + count u16 + 4*count (RichCursor 요청 여부 확인)
-			var hdr [3]byte
-			if _, err := io.ReadFull(rw, hdr[:]); err != nil {
-				return err
+			var buf []byte
+			if pre != nil {
+				buf = pre
+			} else {
+				var hdr [3]byte
+				if _, err := io.ReadFull(rw, hdr[:]); err != nil {
+					return err
+				}
+				n := int(binary.BigEndian.Uint16(hdr[1:3]))
+				buf = make([]byte, 3+4*n)
+				copy(buf, hdr[:])
+				if _, err := io.ReadFull(rw, buf[3:]); err != nil {
+					return err
+				}
 			}
-			n := int(binary.BigEndian.Uint16(hdr[1:3]))
-			buf := make([]byte, 4*n)
-			if _, err := io.ReadFull(rw, buf); err != nil {
-				return err
-			}
+			n := int(binary.BigEndian.Uint16(buf[1:3]))
 			for i := 0; i < n; i++ {
-				if binary.BigEndian.Uint32(buf[4*i:]) == encCursor {
+				if binary.BigEndian.Uint32(buf[3+4*i:]) == encCursor {
 					wantCursor = true
 				}
 			}
 		case 3: // FramebufferUpdateRequest: incremental + x,y,w,h
 			var req [9]byte
-			if _, err := io.ReadFull(rw, req[:]); err != nil {
+			if pre != nil {
+				copy(req[:], pre[:9])
+			} else if _, err := io.ReadFull(rw, req[:]); err != nil {
 				return err
 			}
-			jpg, err := grab()
+			rect := parseFURReq(req, w, h)
+			merged, pend := tryCoalesceFUR(rw, rect, w, h)
+			rect = merged
+			if pend != nil {
+				pending = pend
+			}
+			jpg, actual, _, _, err := grabRegion(rect)
 			if err != nil {
 				log.Printf("vnc grab: %v", err)
 				if _, err := rw.Write([]byte{0, 0, 0, 0}); err != nil { // 0-rect update: 클라이언트 재요청 유지
@@ -118,12 +145,14 @@ func rfbServe(rw io.ReadWriter) error {
 					return err
 				}
 			}
-			if err := writeTightJPEG(rw, 0, 0, uint16(w), uint16(h), jpg); err != nil {
+			if err := writeTightJPEG(rw, uint16(actual.x), uint16(actual.y), uint16(actual.w), uint16(actual.h), jpg); err != nil {
 				return err
 			}
 		case 4: // KeyEvent: down + 2 pad + keysym u32
 			var ev [7]byte
-			if _, err := io.ReadFull(rw, ev[:]); err != nil {
+			if pre != nil {
+				copy(ev[:], pre[:7])
+			} else if _, err := io.ReadFull(rw, ev[:]); err != nil {
 				return err
 			}
 			if vk, ok := keysymToVK(binary.BigEndian.Uint32(ev[3:7])); ok {
@@ -131,13 +160,18 @@ func rfbServe(rw io.ReadWriter) error {
 			}
 		case 5: // PointerEvent: mask + x u16 + y u16 → 0..65535 정규화
 			var ev [5]byte
-			if _, err := io.ReadFull(rw, ev[:]); err != nil {
+			if pre != nil {
+				copy(ev[:], pre[:5])
+			} else if _, err := io.ReadFull(rw, ev[:]); err != nil {
 				return err
 			}
 			bx := uint16(uint32(binary.BigEndian.Uint16(ev[1:3])) * 65535 / uint32(max(w-1, 1)))
 			by := uint16(uint32(binary.BigEndian.Uint16(ev[3:5])) * 65535 / uint32(max(h-1, 1)))
 			handlePointer(ev[0], bx, by, &last)
 		case 6: // ClientCutText: 3 pad + len u32 + data
+			if pre != nil {
+				continue
+			}
 			var hdr [7]byte
 			if _, err := io.ReadFull(rw, hdr[:]); err != nil {
 				return err
@@ -146,7 +180,7 @@ func rfbServe(rw io.ReadWriter) error {
 				return err
 			}
 		default:
-			return fmt.Errorf("unknown client message %d", t[0])
+			return fmt.Errorf("unknown client message %d", typ)
 		}
 	}
 }

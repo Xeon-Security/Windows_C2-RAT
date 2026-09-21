@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"image"
-	"image/jpeg"
 	"log"
 	"net"
 	"time"
@@ -42,14 +40,20 @@ type bmiHeader struct {
 	BiClrImportant uint32
 }
 
-// grab: 주 모니터를 32bpp top-down DIB에 StretchBlt 후 JPEG 인코딩
-func grab() ([]byte, error) {
+// capture 풀: 풀화면 BGRA→RGBA 변환과 JPEG 버퍼의 할당/GC 지연을 줄인다.
+// 해상도는 그대로 유지하고 압축 경로의 재할당만 제거한다.
+// (풀 정의는 vncperf.go에 있음)
+
+// captureRGBA: 주 모니터를 32bpp top-down DIB에 StretchBlt 후 RGBA로 변환.
+// 호출자는 사용 후 release()를 호출해 버퍼를 풀에 반환해야 한다.
+func captureRGBA() (*image.RGBA, func(), int, int, error) {
+	noop := func() {}
 	hdc, _, _ := getDC.Call(0)
 	w, _, _ := getCaps.Call(hdc, 8)  // HORZRES
 	h, _, _ := getCaps.Call(hdc, 10) // VERTRES
 	if w == 0 || h == 0 {
 		releaseDC.Call(0, hdc)
-		return nil, fmt.Errorf("display caps failed")
+		return nil, noop, 0, 0, fmt.Errorf("display caps failed")
 	}
 	W, H := int(w), int(h)
 	mdc, _, _ := createDC.Call(hdc)
@@ -64,25 +68,57 @@ func grab() ([]byte, error) {
 	if dib == 0 || bits == nil {
 		deleteDC.Call(mdc)
 		releaseDC.Call(0, hdc)
-		return nil, fmt.Errorf("CreateDIBSection failed")
+		return nil, noop, 0, 0, fmt.Errorf("CreateDIBSection failed")
 	}
 	old, _, _ := selectObj.Call(mdc, dib)
 	stretchBlt.Call(mdc, 0, 0, uintptr(W), uintptr(H), hdc, 0, 0, uintptr(W), uintptr(H), 0x00CC0020) // SRCCOPY
 	raw := unsafe.Slice((*byte)(bits), W*H*4)
-	rgba := make([]byte, len(raw))
-	for i := 0; i < len(raw); i += 4 {
-		rgba[i], rgba[i+1], rgba[i+2], rgba[i+3] = raw[i+2], raw[i+1], raw[i], 255 // BGRA→RGBA
-	}
+	rgba, release := pooledRGBA(len(raw))
+	bgraToRGBA(rgba, raw)
 	selectObj.Call(mdc, old)
 	deleteObj.Call(dib)
 	deleteDC.Call(mdc)
 	releaseDC.Call(0, hdc)
 	img := &image.RGBA{Pix: rgba, Stride: W * 4, Rect: image.Rect(0, 0, W, H)}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 80}); err != nil {
+	return img, release, W, H, nil
+}
+
+// grab: 풀화면 캡처 후 jpegQuality로 JPEG 인코딩
+func grab() ([]byte, error) {
+	img, release, _, _, err := captureRGBA()
+	if err != nil {
 		return nil, err
 	}
-	return buf.Bytes(), nil
+	defer release()
+	return encodeJPEG(img, jpegQuality)
+}
+
+// grabRegion: 풀화면 캡처 후 요청 영역만 JPEG 인코딩.
+// 빈 영역이면 풀화면으로 폴백한다. 반환 rect는 클램프된 실제 영역이다.
+func grabRegion(r furRect) ([]byte, furRect, int, int, error) {
+	img, release, W, H, err := captureRGBA()
+	if err != nil {
+		return nil, r, 0, 0, err
+	}
+	defer release()
+	if r.w <= 0 || r.h <= 0 {
+		r = furRect{x: 0, y: 0, w: W, h: H}
+	} else {
+		r = clampRect(r, W, H)
+	}
+	if r.w <= 0 || r.h <= 0 {
+		return nil, r, W, H, errEmptyRect
+	}
+	var jpg []byte
+	if r.w == W && r.h == H && r.x == 0 && r.y == 0 {
+		jpg, err = encodeJPEG(img, jpegQuality)
+	} else {
+		jpg, err = encodeRect(img, r, jpegQuality)
+	}
+	if err != nil {
+		return nil, r, W, H, err
+	}
+	return jpg, r, W, H, nil
 }
 
 // shoot: 캡처 → 세션키 암호화 → QUIC(UDP/443) 스트림으로 서버에 전송
