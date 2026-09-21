@@ -1,70 +1,47 @@
 package main
 
 import (
-	"encoding/base64"
+	"context"
 	"net"
-	"strconv"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
 	"rhkwp/protocol"
 )
 
-func regOnce(t *testing.T, c *net.UDPConn, host string) (uint16, *protocol.Cipher) {
-	t.Helper()
-	base, _ := protocol.BaseKey()
-	plain, _ := (&protocol.Msg{T: protocol.TReg, Host: host}).Encode()
-	ct, _ := base.Seal(plain)
-	for _, o := range protocol.FragOffsets(len(ct)) {
-		h := protocol.TunHdr{Idx: o.Idx, Tot: o.Tot}
-		if _, err := c.Write(protocol.FragBuild(txid(), false, h, ct[o.Start:o.Start+o.Len])); err != nil {
-			t.Fatal(err)
-		}
-	}
-	pkt := make([]byte, 4096)
-	d := protocol.NewDefrag()
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	defer c.SetReadDeadline(time.Time{})
-	for {
-		n, _, err := c.ReadFromUDP(pkt)
-		if err != nil {
-			t.Fatalf("wait skey: %v", err)
-		}
-		h, frag, err := protocol.FragParse(pkt[:n])
-		if err != nil || h.Sid != 0 {
-			continue
-		}
-		raw, ok := d.Feed(h, frag)
-		if !ok {
-			continue
-		}
-		dec, err := base.Open(raw)
-		if err != nil {
-			continue
-		}
-		var m protocol.Msg
-		if m.Decode(dec) != nil || m.T != protocol.TSKey {
-			continue
-		}
-		sid64, _ := strconv.ParseUint(m.SID, 16, 16)
-		key, _ := base64.StdEncoding.DecodeString(m.K)
-		sc, _ := protocol.NewCipher(key)
-		return uint16(sid64), sc
-	}
+// swappableHandler: 테스트에서 핸들러를 안전하게 교체하기 위한 래퍼.
+// http3.Server가 요청마다 Handler를 읽으므로, 직접 필드를 바꾸면 -race에서 걸린다.
+type swappableHandler struct {
+	mu sync.RWMutex
+	h  http.Handler
 }
 
-// 동일 conn 재등록 → sid 재사용, 중복 없음 (skey 유실 재시도 대응)
-func TestBootstrapDedup(t *testing.T) {
-	uc, _ := net.ListenUDP("udp4", nil)
-	defer uc.Close()
-	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
-	go s.loop()
+func (s *swappableHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	h := s.h
+	s.mu.RUnlock()
+	h.ServeHTTP(w, r)
+}
 
-	c, _ := net.DialUDP("udp4", nil, uc.LocalAddr().(*net.UDPAddr))
-	defer c.Close()
-	sid1, _ := regOnce(t, c, "FAKE")
-	sid2, _ := regOnce(t, c, "FAKE")
+func (s *swappableHandler) set(h http.Handler) {
+	s.mu.Lock()
+	s.h = h
+	s.mu.Unlock()
+}
+
+// 동일 연결 재등록 → sid 재사용, 중복 없음 (skey 유실 재시도 대응)
+func TestBootstrapDedup(t *testing.T) {
+	s, pc := newTestServer(t)
+	c, sid1, _, _ := fakeH3(t, s, pc)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	base, _ := protocol.BaseKey()
+	sid2, _, err := c.Register(ctx, base, "FAKE")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if sid1 != sid2 {
 		t.Fatalf("same-conn rereg should reuse sid, got %04x vs %04x", sid1, sid2)
 	}
@@ -73,20 +50,31 @@ func TestBootstrapDedup(t *testing.T) {
 	}
 }
 
-// 다른 conn(다른 머신/NAT) → 별도 sid (충돌 금지)
+// 다른 연결(다른 원격 주소) → 별도 sid (충돌 금지)
 func TestBootstrapDistinctConns(t *testing.T) {
-	uc, _ := net.ListenUDP("udp4", nil)
-	defer uc.Close()
+	s, pc := newTestServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
-	go s.loop()
-
-	c1, _ := net.DialUDP("udp4", nil, uc.LocalAddr().(*net.UDPAddr))
+	cfg := protocol.H3Config{Addr: pc.LocalAddr().String(), Front: "test.local", Mask: s.mask}
+	c1, err := protocol.DialH3(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer c1.Close()
-	c2, _ := net.DialUDP("udp4", nil, uc.LocalAddr().(*net.UDPAddr))
+	c2, err := protocol.DialH3(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer c2.Close()
-	sid1, _ := regOnce(t, c1, "FAKE")
-	sid2, _ := regOnce(t, c2, "FAKE")
+	sid1, _, err := c1.Register(ctx, base, "FAKE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid2, _, err := c2.Register(ctx, base, "FAKE")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if sid1 == sid2 {
 		t.Fatalf("distinct conns should get distinct sids, both %04x", sid1)
 	}
@@ -95,73 +83,98 @@ func TestBootstrapDistinctConns(t *testing.T) {
 	}
 }
 
-// 하트비트 왕복: 클라이언트 hb → 서버 ack
+// 하트비트 왕복: 클라이언트 hb → 서버 ack (제어 스트림)
 func TestHeartbeatAck(t *testing.T) {
-	uc, _ := net.ListenUDP("udp4", nil)
-	defer uc.Close()
-	base, _ := protocol.BaseKey()
-	s, _ := newServer(uc, base)
-	go s.loop()
-
-	c, sc, sid := fakeClient(t, s, uc)
-	plain, _ := (&protocol.Msg{T: protocol.TBeat, SID: sidHex(sid)}).Encode()
-	ct, _ := sc.Seal(plain)
-	for _, o := range protocol.FragOffsets(len(ct)) {
-		h := protocol.TunHdr{Sid: sid, Idx: o.Idx, Tot: o.Tot}
-		if _, err := c.Write(protocol.FragBuild(1, false, h, ct[o.Start:o.Start+o.Len])); err != nil {
-			t.Fatal(err)
-		}
+	s, pc := newTestServer(t)
+	_, sid, ciph, b := fakeH3(t, s, pc)
+	if err := protocol.WriteMsg(b, ciph, &protocol.Msg{T: protocol.TBeat, SID: sidHex(sid)}, 0); err != nil {
+		t.Fatal(err)
 	}
-	pkt := make([]byte, 4096)
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	d := protocol.NewDefrag()
-	for {
-		n, _, err := c.ReadFromUDP(pkt)
-		if err != nil {
-			t.Fatalf("wait hb ack: %v", err)
-		}
-		h, frag, err := protocol.FragParse(pkt[:n])
-		if err != nil || h.Sid != sid {
-			continue
-		}
-		raw, ok := d.Feed(h, frag)
-		if !ok {
-			continue
-		}
-		dec, err := sc.Open(raw)
-		if err != nil {
-			continue
-		}
-		var m protocol.Msg
-		if m.Decode(dec) != nil {
-			continue
-		}
-		if m.T == protocol.TBeat {
-			return
-		}
+	m, err := protocol.ReadMsg(b, ciph)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.T != protocol.TBeat || m.SID != sidHex(sid) {
+		t.Fatalf("want hb ack, got %+v", m)
 	}
 }
 
-// 유휴 세션 만료
+// 유휴 세션 만료 (스토어 레벨, HTTP/3 트래픽 불필요)
 func TestExpireIdle(t *testing.T) {
 	uc, _ := net.ListenUDP("udp4", nil)
 	defer uc.Close()
 	base, _ := protocol.BaseKey()
 	s, _ := newServer(uc, base)
-	go s.loop()
-
-	_, _, sid := fakeClient(t, s, uc)
+	ss, err := s.addSess("FAKE", "192.0.2.1:55555")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(s.machines()) != 1 {
 		t.Fatal("want 1 machine")
 	}
 	// at를 과거로 돌려 만료 유도
 	s.mu.Lock()
-	s.smap[sid].at = time.Now().Add(-sessionIdleTO - time.Minute)
+	ss.at = time.Now().Add(-sessionIdleTO - time.Minute)
 	s.mu.Unlock()
 	if n := s.expireIdle(time.Now()); n != 1 {
 		t.Fatalf("want expire 1, got %d", n)
 	}
 	if len(s.machines()) != 0 {
 		t.Fatal("want 0 machines after expire")
+	}
+	if s.byToken(ss.tok) != nil {
+		t.Fatal("expired token must be gone")
+	}
+}
+
+// 서버가 늦게 떠도 payload가 재시도로 결국 등록된다.
+func TestRegisterRetryUntilServerReady(t *testing.T) {
+	uc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, _ := protocol.BaseKey()
+	s, err := newServer(uc, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := selfSignedCert("test.local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/register", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	sh := &swappableHandler{h: mux}
+	srv := newH3Server(sh, cert, s.mask)
+	go srv.Serve(uc)
+	t.Cleanup(func() { _ = srv.Close(); _ = uc.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cfg := protocol.H3Config{Addr: uc.LocalAddr().String(), Front: "test.local", Mask: s.mask}
+	sidCh := make(chan uint16, 1)
+	go func() {
+		c, sid, _, err := protocol.Connect(ctx, cfg, base, "FAKE")
+		if err == nil {
+			sidCh <- sid
+		}
+		if c != nil {
+			_ = c.Close()
+		}
+	}()
+
+	// 200ms 후 실제 핸들러로 교체
+	time.Sleep(200 * time.Millisecond)
+	sh.set(s.h3Handler())
+
+	select {
+	case sid := <-sidCh:
+		if s.sess(sid) == nil {
+			t.Fatal("session not found after register")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("register did not succeed within 5s")
 	}
 }

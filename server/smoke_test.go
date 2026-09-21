@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net"
@@ -11,52 +12,34 @@ import (
 	"rhkwp/protocol"
 )
 
+// TestBootstrapAndRelay: H3 등록 후 서버→클라이언트 req 릴레이가 제어 스트림으로 도착한다.
 func TestBootstrapAndRelay(t *testing.T) {
-	uc, err := net.ListenUDP("udp4", nil)
-	if err != nil {
+	s, pc := newTestServer(t)
+	ws := dialWS(t, s)
+	if _, _, err := ws.Read(context.Background()); err != nil { // 초기 machines
 		t.Fatal(err)
 	}
-	defer uc.Close()
-	base, _ := protocol.BaseKey()
-	s, err := newServer(uc, base)
-	if err != nil {
-		t.Fatal(err)
+	_, sid, ciph, b := fakeH3(t, s, pc)
+	// 등록으로 인한 machines 푸시 소비
+	if out := readWSOut(t, ws, "machines"); len(out.MS) != 1 || out.MS[0]["host"] != "FAKE" {
+		t.Fatalf("machines %+v", out)
 	}
-	go s.loop()
-	c, sc, sid := fakeClient(t, s, uc)
 	// 서버 → 클라이언트 req 릴레이
 	a, _ := json.Marshal(map[string]any{"cmd": protocol.CmdSysinfo, "args": map[string]any{}})
 	if err := s.toClient(sid, &protocol.Msg{T: protocol.TReq, ID: "aa", A: a}); err != nil {
 		t.Fatal(err)
 	}
-	pkt := make([]byte, 4096)
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
-	n, _, err := c.ReadFromUDP(pkt)
+	m, err := protocol.ReadMsg(b, ciph)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, frag, err := protocol.FragParse(pkt[:n])
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, ok := protocol.NewDefrag().Feed(h, frag)
-	if !ok {
-		t.Fatal("incomplete")
-	}
-	dec, err := sc.Open(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gm protocol.Msg
-	if err := gm.Decode(dec); err != nil {
-		t.Fatal(err)
-	}
-	if gm.Cmd() != protocol.CmdSysinfo {
-		t.Fatalf("cmd %q", gm.Cmd())
+	if m.Cmd() != protocol.CmdSysinfo {
+		t.Fatalf("cmd %q", m.Cmd())
 	}
 }
 
-// fakeClient: reg → skey 부트스트랩까지 수행한 가짜 클라이언트
+// fakeClient: reg → skey 부트스트랩까지 수행한 가짜 클라이언트 (DNS 경로).
+// vnc_test.go가 여전히 사용하므로 유지한다 (Task 9에서 DNS 경로와 함께 제거 예정).
 func fakeClient(t *testing.T, s *server, uc *net.UDPConn) (*net.UDPConn, *protocol.Cipher, uint16) {
 	t.Helper()
 	c, err := net.DialUDP("udp4", nil, uc.LocalAddr().(*net.UDPAddr))
