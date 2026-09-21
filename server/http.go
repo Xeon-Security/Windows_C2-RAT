@@ -15,7 +15,7 @@ import (
 	"rhkwp/protocol"
 )
 
-//go:embed web/index.html web/novnc
+//go:embed web/index.html web/novnc web/decoy
 var webFS embed.FS
 
 type uiMsg struct {

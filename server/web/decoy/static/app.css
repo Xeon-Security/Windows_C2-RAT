@@ -1,0 +1,29 @@
+/* Replay — 세션 리플레이/제품 분석 SDK (데코이 사이트) */
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font: 16px/1.6 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: #1a2b4a;
+  background: #f7f9fc;
+}
+header { background: #1a2b4a; color: #fff; }
+nav {
+  max-width: 960px; margin: 0 auto; padding: 14px 20px;
+  display: flex; align-items: baseline; gap: 12px;
+}
+.brand { font-weight: 700; font-size: 20px; }
+.tag { color: #9fb3d1; font-size: 13px; }
+main { max-width: 960px; margin: 0 auto; padding: 40px 20px; }
+.hero { margin-bottom: 40px; }
+.hero h1 { font-size: 34px; line-height: 1.2; margin: 0 0 12px; }
+.lede { font-size: 18px; color: #46587a; max-width: 640px; }
+.cta {
+  display: inline-block; margin-top: 16px; padding: 10px 22px;
+  background: #2f6fed; color: #fff; border-radius: 6px; text-decoration: none;
+}
+.features { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; }
+.feature { background: #fff; border: 1px solid #e3e9f2; border-radius: 8px; padding: 20px; }
+.feature h2 { font-size: 17px; margin: 0 0 8px; }
+.feature p { margin: 0; color: #46587a; font-size: 14px; }
+footer { max-width: 960px; margin: 0 auto; padding: 20px; color: #7c8aa5; font-size: 13px; }
