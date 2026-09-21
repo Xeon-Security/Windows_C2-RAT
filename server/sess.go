@@ -23,9 +23,32 @@ type sess struct {
 	key    []byte
 	cipher *protocol.Cipher
 	host   string
+	remote string    // 스펙 §8.4: 원격 주소 문자열 (HTTP/3 경로 기준)
+	tok    string    // Bearer 토큰 (ram 전용, byToken 인덱스로 조회)
+	ctl    *h3Writer // 제어 스트림 (미접속이면 nil)
 	addr   net.Addr
 	defrag *protocol.Defrag
 	at     time.Time
+}
+
+// h3Writer: 제어 스트림에 프레이밍 메시지를 직렬화해 쓴다.
+// 스트림의 Write는 동시 호출이 불가하므로 뮤텍스로 직렬화한다 (스펙 §8.4).
+type h3Writer struct {
+	mu    sync.Mutex
+	w     io.Writer
+	ciph  *protocol.Cipher
+	pad   func() int
+	alive bool
+}
+
+// send: 메시지를 프레이밍해 스트림에 쓴다. 닫힌 뒤에는 오류를 반환한다(패닉 없음).
+func (h *h3Writer) send(m *protocol.Msg) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.alive {
+		return fmt.Errorf("control stream closed")
+	}
+	return protocol.WriteMsg(h.w, h.ciph, m, h.pad())
 }
 
 type server struct {
@@ -34,6 +57,8 @@ type server struct {
 	base    *protocol.Cipher
 	next    uint16
 	smap    map[uint16]*sess
+	tokmap  map[string]uint16 // 토큰 → sid (ram 전용, 세션 만료 시 함께 정리)
+	mask    protocol.Mask
 	sdefrag *protocol.Defrag
 	ws      []*wsNode
 	vmu     sync.Mutex
@@ -46,8 +71,100 @@ func newServer(uc *net.UDPConn, base *protocol.Cipher) (*server, error) {
 		base:    base,
 		next:    1,
 		smap:    map[uint16]*sess{},
+		tokmap:  map[string]uint16{},
+		mask:    protocol.DefaultMask(),
 		sdefrag: protocol.NewDefrag(),
 	}, nil
+}
+
+// newToken: 32바이트 랜덤 토큰을 base64url로 인코딩 (ram 전용).
+func newToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := crand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// byToken: 토큰 → 세션. 없으면 nil (스펙 §8.4 인증 경로).
+func (s *server) byToken(tok string) *sess {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sid, ok := s.tokmap[tok]
+	if !ok {
+		return nil
+	}
+	return s.smap[sid]
+}
+
+// addSess: 호스트·원격 주소 기준으로 세션을 생성하거나 재사용한다.
+// 재사용 시 sid를 유지하되 세션키·토큰은 새로 발급한다 (스펙 §6.2).
+func (s *server) addSess(host, remote string) (*sess, error) {
+	key := make([]byte, 32)
+	if _, err := crand.Read(key); err != nil {
+		return nil, err
+	}
+	ciph, err := protocol.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	tok, err := newToken()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, ss := range s.smap {
+		if ss.host == host && ss.remote == remote {
+			delete(s.tokmap, ss.tok) // 낡은 토큰 인덱스 정리
+			ss.key = key
+			ss.cipher = ciph
+			ss.tok = tok
+			ss.at = time.Now()
+			s.tokmap[tok] = ss.sid
+			return ss, nil
+		}
+	}
+	var sid uint16
+	for {
+		sid = s.next
+		s.next++
+		if s.next == 0 {
+			s.next = 1 // 0은 부트스트랩 예약
+		}
+		if sid != 0 {
+			break
+		}
+	}
+	ss := &sess{sid: sid, key: key, cipher: ciph, host: host, remote: remote, tok: tok, at: time.Now()}
+	s.smap[sid] = ss
+	s.tokmap[tok] = sid
+	return ss, nil
+}
+
+// attachCtl: 제어 스트림을 세션에 연결하고 at를 갱신한다 (스펙 §8.3).
+func (s *server) attachCtl(ss *sess, w *h3Writer) {
+	s.mu.Lock()
+	ss.ctl = w
+	ss.at = time.Now()
+	s.mu.Unlock()
+}
+
+// detachCtl: 자신의 스트림일 때만 ctl을 비운다.
+// (늦게 끝나는 이전 스트림 정리가 새 스트림 등록을 지우는 것을 막는다 — vncUnregister와 동일 패턴)
+func (s *server) detachCtl(ss *sess, w *h3Writer) {
+	s.mu.Lock()
+	if ss.ctl == w {
+		ss.ctl = nil
+	}
+	s.mu.Unlock()
+}
+
+// touch: 세션 활동 시각을 갱신한다.
+func (s *server) touch(ss *sess) {
+	s.mu.Lock()
+	ss.at = time.Now()
+	s.mu.Unlock()
 }
 
 func txid() uint16 { return uint16(mrand.Int()) }
@@ -185,17 +302,26 @@ func (s *server) bootstrap(addr *net.UDPAddr, h protocol.TunHdr, frag []byte) er
 	return nil
 }
 
+// toClient: 제어 스트림이 있으면 스트림으로, 없으면 기존 UDP 경로로 보낸다 (Task 9에서 UDP 폴백 제거).
 func (s *server) toClient(sid uint16, m *protocol.Msg) error {
 	s.mu.Lock()
 	ss := s.smap[sid]
+	var ctl *h3Writer
 	var ciph *protocol.Cipher
 	var addr *net.UDPAddr
 	if ss != nil {
+		ctl = ss.ctl
 		ciph = ss.cipher
 		addr, _ = ss.addr.(*net.UDPAddr)
 	}
 	s.mu.Unlock()
-	if ss == nil || addr == nil {
+	if ss == nil {
+		return fmt.Errorf("no session %s", sidHex(sid))
+	}
+	if ctl != nil {
+		return ctl.send(m)
+	}
+	if addr == nil {
 		return fmt.Errorf("no session %s", sidHex(sid))
 	}
 	plain, err := m.Encode()
@@ -242,6 +368,7 @@ func (s *server) expireIdle(now time.Time) int {
 	for sid, ss := range s.smap {
 		if now.Sub(ss.at) > sessionIdleTO {
 			delete(s.smap, sid)
+			delete(s.tokmap, ss.tok)
 			n++
 		}
 	}

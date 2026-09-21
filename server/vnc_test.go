@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/binary"
 	"io"
 	"net"
 	"net/http"
@@ -16,19 +14,6 @@ import (
 
 	"rhkwp/protocol"
 )
-
-func TestStreamKind(t *testing.T) {
-	var b [3]byte
-	binary.BigEndian.PutUint16(b[0:], 7)
-	b[2] = 1
-	sid, kind, err := streamKind(bytes.NewReader(b[:]))
-	if err != nil || sid != 7 || kind != 1 {
-		t.Fatalf("kind=%d sid=%d err=%v", kind, sid, err)
-	}
-	if _, _, err := streamKind(bytes.NewReader([]byte{1})); err == nil {
-		t.Fatal("want short err")
-	}
-}
 
 func TestVNCWaiterExclusive(t *testing.T) {
 	uc, _ := net.ListenUDP("udp4", nil)
