@@ -51,7 +51,7 @@ func DialH3(ctx context.Context, cfg H3Config) (*H3Conn, error) {
 		NextProtos:         []string{"h3"},
 		InsecureSkipVerify: true, // 자체 서명 랩 전제 (스펙 D2)
 	}
-	tr := &http3.Transport{TLSClientConfig: tlsConf, QUICConfig: &quic.Config{
+	tr := &http3.Transport{TLSClientConfig: tlsConf, DisableCompression: true, QUICConfig: &quic.Config{
 		MaxIdleTimeout:  cfg.Mask.Idle,
 		KeepAlivePeriod: cfg.Mask.KeepAlive,
 	}}

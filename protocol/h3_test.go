@@ -50,6 +50,10 @@ func TestH3RegisterAndPost(t *testing.T) {
 	_, _ = rand.Read(wantKey)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/register", func(w http.ResponseWriter, r *http.Request) {
+		// 고정 헤더 세트 외 누설 금지: DisableCompression 미설정 시 accept-encoding: gzip 가 붙는다.
+		if v := r.Header.Get("Accept-Encoding"); v != "" {
+			t.Errorf("unexpected Accept-Encoding header %q", v)
+		}
 		body, _ := io.ReadAll(r.Body)
 		raw, err := base.Open(body) // 서버는 base 키로 복호
 		if err != nil {
