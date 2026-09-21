@@ -142,6 +142,75 @@ func TestH3WriterSendAfterClose(t *testing.T) {
 	}
 }
 
+func TestBootstrapReregisterRevokesToken(t *testing.T) {
+	uc, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	base, _ := protocol.BaseKey()
+	s, _ := newServer(uc, base)
+
+	ss, err := s.addSess("HOST", "203.0.113.7:5353")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := ss.tok
+	// DNS 경로로 재등록되려면 addr이 매칭돼야 한다 (H3 세션은 addr이 nil이므로 주입).
+	udpAddr := &net.UDPAddr{IP: net.IPv4(203, 0, 113, 7), Port: 5353}
+	s.mu.Lock()
+	ss.addr = udpAddr
+	s.mu.Unlock()
+
+	plain, _ := (&protocol.Msg{T: protocol.TReg, Host: "HOST"}).Encode()
+	ct, _ := base.Seal(plain)
+	if err := s.bootstrap(udpAddr, protocol.TunHdr{Tot: 1}, ct); err != nil {
+		t.Fatal(err)
+	}
+
+	// 재등록으로 기존 토큰이 폐기되어야 한다.
+	if s.byToken(tok) != nil {
+		t.Fatal("dns re-register must revoke the old token")
+	}
+	s.mu.Lock()
+	_, stale := s.tokmap[tok]
+	s.mu.Unlock()
+	if stale {
+		t.Fatal("tokmap must hold no stale entry after re-register")
+	}
+	if ss.tok != "" {
+		t.Fatalf("ss.tok must be cleared, got %q", ss.tok)
+	}
+}
+
+func TestDetachCtlMarksWriterDead(t *testing.T) {
+	uc, err := net.ListenUDP("udp4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer uc.Close()
+	base, _ := protocol.BaseKey()
+	s, _ := newServer(uc, base)
+	ss, err := s.addSess("HOST", "192.0.2.1:55555")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	w := &h3Writer{w: &buf, ciph: ss.cipher, pad: func() int { return 0 }, alive: true}
+	s.attachCtl(ss, w)
+	s.detachCtl(ss, w)
+	if ss.ctl != nil {
+		t.Fatal("detach must clear ctl")
+	}
+	if err := w.send(&protocol.Msg{T: protocol.TBeat}); err == nil {
+		t.Fatal("send through detached writer must error")
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("detached writer wrote %d bytes", buf.Len())
+	}
+}
+
 func TestToClientUDPFallback(t *testing.T) {
 	uc, err := net.ListenUDP("udp4", nil)
 	if err != nil {

@@ -51,6 +51,13 @@ func (h *h3Writer) send(m *protocol.Msg) error {
 	return protocol.WriteMsg(h.w, h.ciph, m, h.pad())
 }
 
+// close: 스트림을 dead로 표시한다. send가 alive를 h.mu 아래에서 읽으므로 여기서도 같은 뮤텍스로 보호한다.
+func (h *h3Writer) close() {
+	h.mu.Lock()
+	h.alive = false
+	h.mu.Unlock()
+}
+
 type server struct {
 	mu      sync.Mutex
 	uc      *net.UDPConn
@@ -86,6 +93,15 @@ func newToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// clearTokenLocked: 토큰 인덱스에서 세션의 현재 토큰을 제거하고 ss.tok을 비운다 (s.mu 선점 필수).
+// 재등록 경로(addSess·bootstrap)가 공유 — 재등록 전 발급된 토큰을 즉시 폐기한다.
+func (s *server) clearTokenLocked(ss *sess) {
+	if ss.tok != "" {
+		delete(s.tokmap, ss.tok)
+		ss.tok = ""
+	}
+}
+
 // byToken: 토큰 → 세션. 없으면 nil (스펙 §8.4 인증 경로).
 func (s *server) byToken(tok string) *sess {
 	s.mu.Lock()
@@ -116,7 +132,7 @@ func (s *server) addSess(host, remote string) (*sess, error) {
 	defer s.mu.Unlock()
 	for _, ss := range s.smap {
 		if ss.host == host && ss.remote == remote {
-			delete(s.tokmap, ss.tok) // 낡은 토큰 인덱스 정리
+			s.clearTokenLocked(ss) // 낡은 토큰 인덱스 정리
 			ss.key = key
 			ss.cipher = ciph
 			ss.tok = tok
@@ -150,11 +166,12 @@ func (s *server) attachCtl(ss *sess, w *h3Writer) {
 	s.mu.Unlock()
 }
 
-// detachCtl: 자신의 스트림일 때만 ctl을 비운다.
+// detachCtl: 자신의 스트림일 때만 ctl을 비우고 writer를 dead로 표시한다.
 // (늦게 끝나는 이전 스트림 정리가 새 스트림 등록을 지우는 것을 막는다 — vncUnregister와 동일 패턴)
 func (s *server) detachCtl(ss *sess, w *h3Writer) {
 	s.mu.Lock()
 	if ss.ctl == w {
+		w.close() // send가 dead 스트림에 쓰지 않도록 alive=false (h3Writer.mu 보호)
 		ss.ctl = nil
 	}
 	s.mu.Unlock()
@@ -255,6 +272,7 @@ func (s *server) bootstrap(addr *net.UDPAddr, h protocol.TunHdr, frag []byte) er
 	for _, ss := range s.smap {
 		if ss.host == m.Host && ss.addr.String() == addr.String() {
 			sid = ss.sid
+			s.clearTokenLocked(ss) // H3로 발급된 토큰을 DNS 재등록 시 폐기
 			ss.key = key
 			ss.cipher = ciph
 			ss.addr = addr
