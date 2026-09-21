@@ -2,15 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"time"
-
-	"github.com/quic-go/quic-go"
 )
 
 const (
@@ -20,30 +16,20 @@ const (
 
 var vkKeyScan = user32dll.NewProc("VkKeyScanW")
 
-// serveVNC: QUIC 스트림을 열고 kind=1(RFB)로 표시한 뒤 RFB 세션을 서비스
+// serveVNC: /v1/live 바이디 스트림을 열고 RFB 세션을 서비스
 func (c *client) serveVNC() {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	conn, err := quic.DialAddr(ctx, net.JoinHostPort(c.host.String(), "443"),
-		&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}}, nil)
-	if err != nil {
-		log.Printf("vnc quic: %v", err)
+	h3, _ := c.transport()
+	if h3 == nil {
 		return
 	}
-	defer conn.CloseWithError(0, "")
-	st, err := conn.OpenStreamSync(ctx)
+	st, err := h3.OpenBidi(ctx, "/v1/live")
 	if err != nil {
 		log.Printf("vnc stream: %v", err)
 		return
 	}
-	sid, _ := c.getSession()
-	var hdr [3]byte
-	binary.BigEndian.PutUint16(hdr[0:2], sid)
-	hdr[2] = 1 // kind: RFB
-	if _, err := st.Write(hdr[:]); err != nil {
-		log.Printf("vnc write: %v", err)
-		return
-	}
+	defer st.Close()
 	if err := rfbServe(st); err != nil {
 		log.Printf("vnc: %v", err)
 	}

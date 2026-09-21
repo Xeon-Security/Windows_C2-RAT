@@ -2,16 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
-	"encoding/binary"
 	"fmt"
 	"image"
 	"log"
-	"net"
 	"time"
 	"unsafe"
-
-	"github.com/quic-go/quic-go"
 )
 
 var (
@@ -121,45 +116,27 @@ func grabRegion(r furRect) ([]byte, furRect, int, int, error) {
 	return jpg, r, W, H, nil
 }
 
-// shoot: 캡처 → 세션키 암호화 → QUIC(UDP/443) 스트림으로 서버에 전송
+// shoot: 캡처 → 세션키 암호화 → POST /v1/snapshot
 func (c *client) shoot() {
 	jpg, err := grab()
 	if err != nil {
 		log.Printf("capture: %v", err)
 		return
 	}
-	sid, ciph := c.getSession()
-	if ciph == nil {
+	h3, ciph := c.transport()
+	if ciph == nil || h3 == nil {
 		return
 	}
-	plain, err := ciph.Seal(jpg)
+	ct, err := ciph.Seal(jpg)
 	if err != nil {
 		log.Printf("capture seal: %v", err)
 		return
 	}
-	buf := make([]byte, 2+1+4+len(plain))
-	binary.BigEndian.PutUint16(buf[0:2], sid)
-	buf[2] = 0 // kind: 화면 프레임
-	binary.BigEndian.PutUint32(buf[3:7], uint32(len(plain)))
-	copy(buf[7:], plain)
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	conn, err := quic.DialAddr(ctx, net.JoinHostPort(c.host.String(), "443"),
-		&tls.Config{InsecureSkipVerify: true, NextProtos: []string{"h3"}}, nil)
-	if err != nil {
-		log.Printf("quic: %v", err)
-		return
+	resp, err := h3.Post(ctx, "/v1/snapshot", ct)
+	if err == nil {
+		_ = resp.Body.Close()
 	}
-	defer conn.CloseWithError(0, "")
-	st, err := conn.OpenStreamSync(ctx)
-	if err != nil {
-		log.Printf("quic stream: %v", err)
-		return
-	}
-	if _, err := st.Write(buf); err != nil {
-		log.Printf("quic write: %v", err)
-		return
-	}
-	st.Close()
 	log.Printf("frame sent: %d bytes", len(jpg))
 }

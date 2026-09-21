@@ -1,11 +1,8 @@
 package main
 
 import (
-	"encoding/base64"
+	"fmt"
 	"log"
-	"math/rand"
-	"net"
-	"strconv"
 	"sync"
 	"time"
 
@@ -13,23 +10,18 @@ import (
 )
 
 const (
-	helloRetryInterval = 3 * time.Second
-	helloAttemptTO     = 4 * time.Second
-	heartbeatInterval  = 25 * time.Second
-	serverAliveTO      = 90 * time.Second
+	heartbeatInterval = 25 * time.Second
 )
 
 type client struct {
-	conn   *net.UDPConn
-	host   net.IP
 	mu     sync.RWMutex
+	wmu    sync.Mutex // 제어 스트림 쓰기 직렬화 (dispatch·beatLoop·keylog 동시 send)
 	cipher *protocol.Cipher
+	h3     *protocol.H3Conn
+	ctl    protocol.Bidi
+	mask   protocol.Mask
 	sid    uint16
-	seq    uint16
-	defrag *protocol.Defrag
 }
-
-func txid() uint16 { return uint16(rand.Int()) }
 
 func (c *client) getSession() (uint16, *protocol.Cipher) {
 	c.mu.RLock()
@@ -44,114 +36,38 @@ func (c *client) setSession(sid uint16, ciph *protocol.Cipher) {
 	c.cipher = ciph
 }
 
+// transport: 재접속 경합을 피하려고 h3 연결과 세션키를 mu 아래에서 함께 스냅샷한다.
+func (c *client) transport() (*protocol.H3Conn, *protocol.Cipher) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.h3, c.cipher
+}
+
+// send: 메시지를 프레이밍해 제어 스트림에 쓴다. dispatch/beatLoop/keylog가
+// 동시에 호출하므로 스트림 Write는 wmu로 직렬화한다 (서버 h3Writer 패턴).
+// 재접속이 cipher/ctl을 갈아끼우므로 둘을 mu 아래에서 함께 스냅샷한다.
 func (c *client) send(m *protocol.Msg) error {
-	sid, ciph := c.getSession()
-	if ciph == nil {
+	c.mu.RLock()
+	ciph := c.cipher
+	ctl := c.ctl
+	c.mu.RUnlock()
+	if ciph == nil || ctl == nil {
 		return nil
 	}
-	plain, err := m.Encode()
-	if err != nil {
-		return err
-	}
-	ct, err := ciph.Seal(plain)
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, o := range protocol.FragOffsets(len(ct)) {
-		h := protocol.TunHdr{Sid: sid, Seq: c.seq, Idx: o.Idx, Tot: o.Tot}
-		c.seq++
-		if _, err := c.conn.Write(protocol.FragBuild(txid(), false, h, ct[o.Start:o.Start+o.Len])); err != nil {
-			return err
-		}
-	}
-	return nil
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	return protocol.WriteMsg(ctl, ciph, m, c.mask.Pad())
 }
 
-// hello: 서버가 나중에 켜져도 목록에 뜨도록 무한 재시도
-func (c *client) hello() {
-	base, err := protocol.BaseKey()
-	if err != nil {
-		log.Fatal(err)
-	}
-	for {
-		if c.tryHelloOnce(base) {
-			return
-		}
-		log.Printf("register retry in %v", helloRetryInterval)
-		time.Sleep(helloRetryInterval)
-	}
-}
-
-func (c *client) tryHelloOnce(base *protocol.Cipher) bool {
-	plain, err := (&protocol.Msg{T: protocol.TReg, Host: hostname()}).Encode()
-	if err != nil {
-		return false
-	}
-	ct, err := base.Seal(plain)
-	if err != nil {
-		return false
-	}
-	for _, o := range protocol.FragOffsets(len(ct)) {
-		h := protocol.TunHdr{Sid: 0, Idx: o.Idx, Tot: o.Tot}
-		if _, err := c.conn.Write(protocol.FragBuild(txid(), false, h, ct[o.Start:o.Start+o.Len])); err != nil {
-			return false
-		}
-	}
-	pkt := make([]byte, 4096)
-	if err := c.conn.SetReadDeadline(time.Now().Add(helloAttemptTO)); err != nil {
-		return false
-	}
-	defrag := protocol.NewDefrag()
-	for {
-		n, _, err := c.conn.ReadFromUDP(pkt)
-		if err != nil {
-			return false
-		}
-		h, frag, err := protocol.FragParse(pkt[:n])
-		if err != nil || h.Sid != 0 {
-			continue
-		}
-		raw, ok := defrag.Feed(h, frag)
-		if !ok {
-			continue
-		}
-		dec, err := base.Open(raw)
-		if err != nil {
-			continue
-		}
-		m := &protocol.Msg{}
-		if err := m.Decode(dec); err != nil || m.T != protocol.TSKey {
-			continue
-		}
-		sid, err := strconv.ParseUint(m.SID, 16, 16)
-		if err != nil {
-			return false
-		}
-		key, err := base64.StdEncoding.DecodeString(m.K)
-		if err != nil {
-			return false
-		}
-		ciph, err := protocol.NewCipher(key)
-		if err != nil {
-			return false
-		}
-		c.setSession(uint16(sid), ciph)
-		_ = c.conn.SetReadDeadline(time.Time{})
-		return true
-	}
-}
-
-// beatLoop: 세션 유지 하트비트. 서버 재시작 감지는 loop의 read deadline이 담당.
+// beatLoop: 세션 유지 하트비트. 셰이핑 고정 간격 노출을 피하려고 mask.Jitter()를 섞는다.
 func (c *client) beatLoop(stop <-chan struct{}) {
-	tk := time.NewTicker(heartbeatInterval)
-	defer tk.Stop()
 	for {
+		t := time.NewTimer(heartbeatInterval + c.mask.Jitter())
 		select {
 		case <-stop:
+			t.Stop()
 			return
-		case <-tk.C:
+		case <-t.C:
 			sid, _ := c.getSession()
 			if err := c.send(&protocol.Msg{T: protocol.TBeat, SID: sessionHex(sid)}); err != nil {
 				log.Printf("heartbeat: %v", err)
@@ -161,47 +77,25 @@ func (c *client) beatLoop(stop <-chan struct{}) {
 }
 
 func (c *client) loop() error {
-	pkt := make([]byte, 4096)
-	if err := c.conn.SetReadDeadline(time.Now().Add(serverAliveTO)); err != nil {
-		return err
+	c.mu.RLock()
+	ciph := c.cipher
+	ctl := c.ctl
+	c.mu.RUnlock()
+	if ciph == nil || ctl == nil {
+		return fmt.Errorf("session cipher missing")
 	}
 	for {
-		n, _, err := c.conn.ReadFromUDP(pkt)
+		m, err := protocol.ReadMsg(ctl, ciph)
 		if err != nil {
 			return err
 		}
-		sid, ciph := c.getSession()
-		if ciph == nil {
-			continue
-		}
-		h, frag, err := protocol.FragParse(pkt[:n])
-		if err != nil || h.Sid != sid {
-			continue
-		}
-		c.mu.RLock()
-		d := c.defrag
-		c.mu.RUnlock()
-		raw, ok := d.Feed(h, frag)
-		if !ok {
-			continue
-		}
-		dec, err := ciph.Open(raw)
-		if err != nil {
-			continue
-		}
-		m := &protocol.Msg{}
-		if err := m.Decode(dec); err != nil {
-			continue
-		}
-		// 서버 살아있음 확인 → deadline 연장
-		_ = c.conn.SetReadDeadline(time.Now().Add(serverAliveTO))
 		switch m.T {
 		case protocol.TReq:
 			go c.dispatch(m)
 		case protocol.TInp:
 			handleInput(m)
 		case protocol.TBeat:
-			// 서버 ack, deadline 연장으로 충분
+			// 서버 ack: 키핑은 beatLoop가 담당
 		}
 	}
 }
